@@ -144,6 +144,8 @@ systemd-run --user --unit=redread-worker --collect \
 PUBLIC_URL=https://your-tailnet-host.example docker compose up --build -d
 ```
 
+Prebuilt images (linux/amd64) are published to the GitHub Container Registry by `.github/workflows/docker.yml`: `ghcr.io/bigfabe/redread:edge` tracks `main`; release tags `vX.Y.Z` produce `X.Y.Z`, `X.Y` and `latest`. To use them instead of building locally, replace `build: .` and `image: redread:local` in `compose.yaml` with `image: ghcr.io/bigfabe/redread:latest` for both services and run `docker compose pull && docker compose up -d`.
+
 The web app and worker share the `redread-data` volume. The web port is published only on `127.0.0.1:3210`. A reverse proxy or Tailscale Serve must point to this port separately. `PUBLIC_URL`, or the app URL in Settings, determines the URLs in the RSS feed. The setting saved in the UI takes precedence.
 
 The Dockerfile and Compose configuration are included. Container operation has not been tested on this laptop: the local `docker` CLI is Podman and no Compose provider is installed. The running prototype uses Node/systemd.
