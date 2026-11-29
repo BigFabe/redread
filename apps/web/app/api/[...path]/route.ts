@@ -119,14 +119,19 @@ async function handleRequest(req: Request, context: Context) {
     if (action === 'playback' && path.length === 3 && (req.method === 'GET' || req.method === 'PUT')) {
       const audioId = z.string().uuid().parse(new URL(req.url).searchParams.get('version'));
       if (!audioAsset(id,audioId)) return json({error:'Audio is not available.'},404);
-      if (req.method === 'GET') return json(getPlayback(id,audioId));
+      if (req.method === 'GET') return json({...getPlayback(id,audioId),serverId});
       if (req.headers.get('x-redread-server') !== serverId) return json({error:'The server identity changed. Reconnect before syncing.'},412);
       const input = z.object({
         positionMs:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),completed:z.boolean(),
         baseRevision:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),mutationId:z.string().uuid(),
+        changedAt:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
       }).strict().parse(await req.json());
-      const result = savePlayback(id,audioId,input);
-      return result.conflict ? json({error:'Playback changed on another device.',current:result.current},409) : json(result.current);
+      let result;
+      // Database contention (e.g. SQLITE_BUSY while the worker writes) is
+      // temporary. Report it as such so clients retry instead of giving up.
+      try { result = savePlayback(id,audioId,input); }
+      catch(error) { return json({error:error instanceof Error?error.message:'Playback could not be saved.'},503); }
+      return result.conflict ? json({error:'Playback changed on another device.',current:{...result.current,serverId}},409) : json({...result.current,serverId});
     }
     if (action === 'audio' && (req.method === 'GET' || req.method === 'HEAD')) {
       const versionId = new URL(req.url).searchParams.get('version');

@@ -49,6 +49,10 @@ if (!(db.prepare('PRAGMA table_info(articles)').all() as {name:string}[]).some(c
   try { db.exec("ALTER TABLE articles ADD COLUMN audioId TEXT NOT NULL DEFAULT ''"); }
   catch(error){if(!(db.prepare('PRAGMA table_info(articles)').all() as {name:string}[]).some(column=>column.name==='audioId'))throw error;}
 }
+if (!(db.prepare('PRAGMA table_info(playback_progress)').all() as {name:string}[]).some(column=>column.name==='changedAt')) {
+  try { db.exec('ALTER TABLE playback_progress ADD COLUMN changedAt INTEGER NOT NULL DEFAULT 0'); }
+  catch(error){if(!(db.prepare('PRAGMA table_info(playback_progress)').all() as {name:string}[]).some(column=>column.name==='changedAt'))throw error;}
+}
 // Add identities to existing current files without rewriting or regenerating audio.
 for (const row of db.prepare("SELECT id FROM articles WHERE status='ready' AND audioId=''").all() as {id:string}[]) {
   db.prepare("UPDATE articles SET audioId=? WHERE id=? AND audioId=''").run(randomUUID(),row.id);
@@ -158,8 +162,11 @@ export function audioAsset(id: string, audioId: string) {
 }
 export function getPlayback(id: string, audioId: string): PlaybackProgress {
   const row = db.prepare('SELECT * FROM playback_progress WHERE articleId=? AND audioId=?').get(id,audioId) as unknown as (Omit<PlaybackProgress,'completed'> & {completed:number}) | undefined;
-  return row ? {...row,completed:!!row.completed} : {articleId:id,audioId,positionMs:0,completed:false,revision:0,mutationId:'',updatedAt:''};
+  return row ? {...row,completed:!!row.completed} : {articleId:id,audioId,positionMs:0,completed:false,revision:0,mutationId:'',updatedAt:'',changedAt:0};
 }
+// Idempotency receipts only need to outlive a client's retry window. Clients
+// also recognise their own write in a 409 response, so old receipts can go.
+const PLAYBACK_RECEIPTS = 200;
 export function savePlayback(id: string, audioId: string, input: PlaybackMutation) {
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -167,28 +174,35 @@ export function savePlayback(id: string, audioId: string, input: PlaybackMutatio
     if (!asset) throw new Error('Audio is not available.');
     const request = JSON.stringify([input.baseRevision,input.positionMs,input.completed]);
     const receipt = db.prepare('SELECT request,response FROM playback_mutations WHERE articleId=? AND audioId=? AND mutationId=?').get(id,audioId,input.mutationId) as {request:string;response:string} | undefined;
-    if (receipt) {
-      if (receipt.request !== request) throw new Error('A mutation ID cannot be reused for a different update.');
-      db.exec('COMMIT');
-      return {conflict:false,current:JSON.parse(receipt.response) as PlaybackProgress};
-    }
     const current = getPlayback(id,audioId);
+    if (receipt) {
+      db.exec('COMMIT');
+      // A reused ID with another payload is a client bug; answer with the
+      // current state so the client re-bases instead of getting stuck.
+      return receipt.request === request ? {conflict:false,current:JSON.parse(receipt.response) as PlaybackProgress} : {conflict:true,current};
+    }
     if (input.baseRevision !== current.revision) {
       db.exec('COMMIT');
       return {conflict:true,current};
     }
-    // MP3 duration estimates can differ slightly between players. Clamp only
-    // this small rounding margin; reject unrelated or corrupt positions.
+    // MP3 duration estimates differ between ffprobe, browsers and Android's
+    // MediaPlayer (especially for VBR files). Clamp instead of rejecting, so
+    // a slightly longer local duration never blocks synchronisation.
     const end = Math.max(0,Math.round(asset.duration*1000));
-    if (input.positionMs > end + 2000) throw new Error('Playback position exceeds the audio duration.');
+    const now = Date.now();
+    // Client clocks order concurrent devices (last listened wins). Never let a
+    // clock far in the future pin a position forever.
+    const changedAt = Math.min(input.changedAt ?? now, now + 60000);
     const next: PlaybackProgress = {
-      articleId:id,audioId,positionMs:input.completed?end:Math.min(end,input.positionMs),
-      completed:input.completed,revision:current.revision+1,mutationId:input.mutationId,updatedAt:new Date().toISOString(),
+      articleId:id,audioId,positionMs:input.completed?end:end?Math.min(end,input.positionMs):input.positionMs,
+      completed:input.completed,revision:current.revision+1,mutationId:input.mutationId,updatedAt:new Date(now).toISOString(),changedAt,
     };
-    db.prepare(`INSERT INTO playback_progress (articleId,audioId,positionMs,completed,revision,mutationId,updatedAt) VALUES (?,?,?,?,?,?,?)
-      ON CONFLICT(articleId,audioId) DO UPDATE SET positionMs=excluded.positionMs,completed=excluded.completed,revision=excluded.revision,mutationId=excluded.mutationId,updatedAt=excluded.updatedAt`)
-      .run(id,audioId,next.positionMs,Number(next.completed),next.revision,next.mutationId,next.updatedAt);
+    db.prepare(`INSERT INTO playback_progress (articleId,audioId,positionMs,completed,revision,mutationId,updatedAt,changedAt) VALUES (?,?,?,?,?,?,?,?)
+      ON CONFLICT(articleId,audioId) DO UPDATE SET positionMs=excluded.positionMs,completed=excluded.completed,revision=excluded.revision,mutationId=excluded.mutationId,updatedAt=excluded.updatedAt,changedAt=excluded.changedAt`)
+      .run(id,audioId,next.positionMs,Number(next.completed),next.revision,next.mutationId,next.updatedAt,next.changedAt);
     db.prepare('INSERT INTO playback_mutations (articleId,audioId,mutationId,request,response) VALUES (?,?,?,?,?)').run(id,audioId,input.mutationId,request,JSON.stringify(next));
+    db.prepare(`DELETE FROM playback_mutations WHERE articleId=? AND audioId=? AND rowid <= (
+      SELECT rowid FROM playback_mutations WHERE articleId=? AND audioId=? ORDER BY rowid DESC LIMIT 1 OFFSET ?)`).run(id,audioId,id,audioId,PLAYBACK_RECEIPTS);
     db.exec('COMMIT');
     return {conflict:false,current:next};
   } catch(error) {

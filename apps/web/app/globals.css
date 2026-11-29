@@ -107,9 +107,6 @@ select{font:inherit;border:1px solid #e2dfe7;background:white;border-radius:6px;
 .player-timeline input:focus-visible,.player-rate:focus-visible{outline:2px solid var(--red);outline-offset:5px}
 .player-error{font-size:11px;color:var(--red);margin-top:6px}
 .player-sync{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 14px;margin-top:5px;font-size:10px;line-height:1.5;color:var(--muted)}
-.player-sync-actions{display:flex;flex-wrap:wrap;gap:6px}
-.player-sync-recovery{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 14px;flex-basis:100%;padding-top:6px;border-top:1px solid var(--line)}
-.player-sync-actions button{min-height:32px;padding:5px 10px;border:1px solid var(--line);border-radius:6px;background:var(--paper);color:var(--red);font-size:11px}
 .app-shell:has(.player-bar) main{padding-bottom:205px}
 .app-shell:has(.player-bar) .toast{bottom:190px}
 @media(max-width:1150px){.player-bar{left:210px;padding-left:28px;padding-right:28px}.player-main{gap:12px}.player-article>svg{display:none}}

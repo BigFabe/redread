@@ -2,15 +2,37 @@
 
 import type { PlaybackMutation, PlaybackProgress } from '@redread/core/types';
 
+/*
+ * Durable playback progress outbox.
+ *
+ * One IndexedDB entry per server + article + audio version, shared by every
+ * player and tab of this browser. A local change is written to IndexedDB first
+ * and uploaded afterwards. Writes use the server revision as a compare-and-set
+ * base and a mutation ID for idempotent retries. When another device wrote in
+ * between, the device whose listening change is more recent wins (last
+ * listened wins) – no manual conflict resolution is required.
+ */
+
 type Snapshot = Pick<PlaybackProgress,'positionMs'|'completed'>;
 export type PlaybackEntry = {
   key:string; serverId:string; articleId:string; audioId:string;
-  snapshot:Snapshot; revision:number; generation:number; dirty:boolean; changedAt:number;
-  pending?:PlaybackMutation & {generation:number}; conflict?:PlaybackProgress;
-  blocked?:string; retryAt:number; failures:number;
+  snapshot:Snapshot;
+  /** Time of the listening change that produced the snapshot (epoch ms). */
+  changedAt:number;
+  /** Last known server revision; -1 while unknown. */
+  revision:number;
+  generation:number; dirty:boolean; urgent?:boolean;
+  pending?:PlaybackMutation & {generation:number};
+  blocked?:string; retryAt:number; failures:number; seenAt:number;
 };
-export type SyncView = {entry?:PlaybackEntry; recoveries?:PlaybackEntry[]; message:string};
+export type SyncView = {entry?:PlaybackEntry; message:string};
+
+const STORE = 'progress';
+const TIMEOUT_MS = 6000;
+const SYNC_DELAY_MS = 10000;
+const STALE_MS = 90*24*60*60*1000;
 const listeners = new Map<string,Set<(view:SyncView)=>void>>();
+const messages = new Map<string,string>();
 const running = new Map<string,Promise<void>>();
 let database:Promise<IDBDatabase> | undefined;
 let started = false;
@@ -22,165 +44,242 @@ function uuid() {
   const hex = Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
   return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
 }
+const entryKey = (serverId:string,articleId:string,audioId:string)=>`${serverId}:${articleId}:${audioId}`;
+
+type LegacyEntry = Omit<PlaybackEntry,'seenAt'|'urgent'> & {conflict?:unknown};
 function db() {
   return database ??= new Promise<IDBDatabase>((resolve,reject)=>{
-    const request = indexedDB.open('redread-playback',1);
-    request.onupgradeneeded = ()=>request.result.createObjectStore('positions',{keyPath:'key'});
-    request.onsuccess = ()=>resolve(request.result);
-    request.onerror = ()=>reject(request.error);
+    const request = indexedDB.open('redread-playback',2);
+    request.onupgradeneeded = ()=>{
+      const target = request.result.createObjectStore(STORE,{keyPath:'key'});
+      if(!request.result.objectStoreNames.contains('positions'))return;
+      // Version 1 kept one entry per player instance. Merge them into one
+      // entry per audio version, preferring unsynced and most recent changes.
+      const legacy = request.transaction!.objectStore('positions');
+      const merged = new Map<string,PlaybackEntry>();
+      const cursor = legacy.openCursor();
+      cursor.onsuccess = ()=>{
+        const item = cursor.result;
+        if(item) {
+          const old = item.value as LegacyEntry;
+          const key = entryKey(old.serverId,old.articleId,old.audioId);
+          const next:PlaybackEntry = {
+            key,serverId:old.serverId,articleId:old.articleId,audioId:old.audioId,snapshot:old.snapshot,
+            changedAt:old.changedAt||0,revision:old.revision,generation:old.generation,dirty:old.dirty,
+            pending:old.pending,retryAt:0,failures:0,seenAt:Date.now(),
+          };
+          const previous = merged.get(key);
+          if(!previous || (next.dirty&&!previous.dirty) || (next.dirty===previous.dirty&&next.changedAt>previous.changedAt))merged.set(key,next);
+          item.continue();
+          return;
+        }
+        merged.forEach(entry=>target.put(entry));
+        request.result.deleteObjectStore('positions');
+      };
+    };
+    request.onsuccess = ()=>{
+      const value = request.result;
+      // Another tab upgrading the schema must not be blocked by this one.
+      value.onversionchange = ()=>{ value.close(); database = undefined; };
+      resolve(value);
+    };
+    request.onerror = ()=>{ database = undefined; reject(request.error); };
   });
 }
 async function allEntries() {
   const database = await db();
   return new Promise<PlaybackEntry[]>((resolve,reject)=>{
-    const request = database.transaction('positions').objectStore('positions').getAll();
+    const request = database.transaction(STORE).objectStore(STORE).getAll();
     request.onsuccess = ()=>resolve(request.result);
     request.onerror = ()=>reject(request.error);
   });
 }
-// Every read/modify/write, including receipt acknowledgement, is one transaction.
-async function change(key:string, update:(entry:PlaybackEntry|undefined)=>PlaybackEntry|undefined) {
+// Every read/modify/write is one transaction, so tabs never lose each other's updates.
+async function change(key:string, update:(entry:PlaybackEntry|undefined)=>PlaybackEntry|undefined|null) {
   const database = await db();
   return new Promise<PlaybackEntry|undefined>((resolve,reject)=>{
-    const tx = database.transaction('positions','readwrite');
-    const store = tx.objectStore('positions');
+    const tx = database.transaction(STORE,'readwrite');
+    const store = tx.objectStore(STORE);
     let result:PlaybackEntry|undefined;
     const request = store.get(key);
     request.onsuccess = ()=>{
-      try { result = update(request.result); if(result)store.put(result); }
-      catch { tx.abort(); }
+      try {
+        const next = update(request.result);
+        if(next===null) store.delete(key);
+        else if(next && next!==request.result) store.put(next);
+        result = next ?? undefined;
+      } catch { tx.abort(); }
     };
     tx.oncomplete = ()=>resolve(result);
     tx.onabort = tx.onerror = ()=>reject(tx.error || new Error('Playback could not be saved locally.'));
   });
 }
-const messages = new Map<string,string>();
-function sameAudio(a:PlaybackEntry,b:PlaybackEntry) {
-  return a.serverId===b.serverId&&a.articleId===b.articleId&&a.audioId===b.audioId;
+const read = (key:string)=>change(key,entry=>entry);
+
+function status(entry:PlaybackEntry) {
+  if(entry.blocked)return entry.blocked;
+  const message = messages.get(entry.key);
+  if(message)return message;
+  if(entry.dirty)return 'Nur lokal gespeichert · Sync ausstehend';
+  if(entry.revision<0)return 'Hörposition noch nicht abgeglichen';
+  return 'Synchronisiert';
 }
-function publish(key:string,_entry?:PlaybackEntry,message='') {
-  messages.set(key,message);
-  // Refresh related listeners too: an abandoned outbox may hit a conflict even
-  // when its original player/tab no longer exists.
-  void allEntries().then(entries=>{
-    for(const [listenerKey,subscribers] of listeners) {
-      const entry = entries.find(value=>value.key===listenerKey);
-      if(!entry)continue;
-      const status = entry.blocked || (entry.conflict?'Position auf anderem Gerät geändert':messages.get(listenerKey)) || (entry.dirty?'Nur lokal gespeichert · Sync ausstehend':entry.revision<0?'Hörposition noch nicht abgeglichen':'Synchronisiert');
-      const recoveries = entries.filter(value=>value.key!==entry.key&&sameAudio(value,entry)&&value.dirty&&(
-        value.snapshot.positionMs!==entry.snapshot.positionMs||value.snapshot.completed!==entry.snapshot.completed||value.revision!==entry.revision
-      ));
-      subscribers.forEach(listener=>listener({entry,message:status,recoveries}));
-    }
-  }).catch(()=>{});
+function publish(entry:PlaybackEntry|undefined,message?:string) {
+  if(!entry)return;
+  if(message!==undefined)messages.set(entry.key,message);
+  listeners.get(entry.key)?.forEach(listener=>listener({entry,message:status(entry)}));
 }
+
 class SyncError extends Error {
   constructor(readonly status:number, message:string, readonly current?:PlaybackProgress) { super(message); }
 }
 async function request<T>(path:string,init?:RequestInit):Promise<T> {
-  const response = await fetch(path,{...init,cache:'no-store',signal:AbortSignal.timeout(3500)});
-  const data = await response.json();
+  const response = await fetch(path,{...init,cache:'no-store',signal:AbortSignal.timeout(TIMEOUT_MS)});
+  let data:{error?:string;current?:PlaybackProgress} & T;
+  // Proxies and restarts can answer with HTML; that is a temporary failure.
+  try { data = await response.json(); }
+  catch { throw new SyncError(response.ok?502:response.status>=500?response.status:503,'Ungültige Serverantwort'); }
   if(!response.ok)throw new SyncError(response.status,data.error || 'Sync fehlgeschlagen.',data.current);
   return data;
 }
 function endpoint(entry:PlaybackEntry) {
   return `/api/articles/${entry.articleId}/playback?version=${encodeURIComponent(entry.audioId)}`;
 }
-function validateProgress(entry:PlaybackEntry,value:PlaybackProgress) {
-  if(value.articleId!==entry.articleId||value.audioId!==entry.audioId||!Number.isSafeInteger(value.positionMs)||value.positionMs<0||!Number.isSafeInteger(value.revision)||value.revision<0||typeof value.completed!=='boolean'||typeof value.mutationId!=='string') {
-    throw new SyncError(400,'Ungültige Sync-Antwort · lokale Position bleibt gespeichert');
+function validate(entry:PlaybackEntry,value:PlaybackProgress|undefined):PlaybackProgress {
+  if(!value||value.articleId!==entry.articleId||value.audioId!==entry.audioId||!Number.isSafeInteger(value.positionMs)||value.positionMs<0||!Number.isSafeInteger(value.revision)||value.revision<0||typeof value.completed!=='boolean'||typeof value.mutationId!=='string') {
+    throw new SyncError(502,'Ungültige Sync-Antwort · Position lokal gespeichert');
   }
+  return {...value,changedAt:Number.isSafeInteger(value.changedAt)?value.changedAt:0};
 }
-async function reconcile(entry:PlaybackEntry) {
-  const remote = await request<PlaybackProgress>(endpoint(entry));
-  validateProgress(entry,remote);
-  return change(entry.key,current=>{
-    if(!current || current.pending || current.conflict || current.blocked)return current;
-    if(current.dirty) {
-      if((current.revision < 0 && remote.revision > 0) || (current.revision >= 0 && current.revision !== remote.revision))return {...current,conflict:remote};
-      return {...current,revision:remote.revision};
-    }
-    return {...current,snapshot:{positionMs:remote.positionMs,completed:remote.completed},revision:remote.revision,generation:current.generation+1,changedAt:Date.now()};
-  });
+const fetchRemote = async (entry:PlaybackEntry)=>validate(entry,await request<PlaybackProgress>(endpoint(entry)));
+
+/** The server accepted our pending mutation (directly, as a replayed receipt, or seen in a 409). */
+function acknowledged(current:PlaybackEntry,ack:PlaybackProgress):PlaybackEntry {
+  const dirty = current.generation!==current.pending!.generation;
+  return {
+    ...current,revision:ack.revision,pending:undefined,dirty,failures:0,
+    // The server may clamp the position to its own duration estimate.
+    snapshot:dirty?current.snapshot:{positionMs:ack.positionMs,completed:ack.completed},
+    retryAt:dirty?(current.urgent?0:Date.now()+SYNC_DELAY_MS):0,urgent:dirty&&current.urgent,
+  };
 }
-async function performSync(key:string,read:boolean,force:boolean) {
-  let entry = await change(key,e=>e);
-  if(!entry || entry.blocked || entry.conflict || (!read&&!force&&entry.retryAt>Date.now()))return;
+type Outcome = {adopted:boolean};
+/** Merge a definitive server state into the local entry: last listened wins. */
+function merge(current:PlaybackEntry,remote:PlaybackProgress,outcome:Outcome):PlaybackEntry {
+  if(current.pending && remote.mutationId===current.pending.mutationId)return acknowledged(current,remote);
+  if(current.dirty && (remote.revision===current.revision || current.changedAt>=remote.changedAt)) {
+    // Our unsynced listening is newer: rebase it on the current revision.
+    return {...current,revision:remote.revision,pending:undefined,retryAt:0};
+  }
+  const moved = current.snapshot.positionMs!==remote.positionMs||current.snapshot.completed!==remote.completed;
+  outcome.adopted ||= moved && current.revision>=0 && remote.revision!==current.revision;
+  return {
+    ...current,snapshot:{positionMs:remote.positionMs,completed:remote.completed},changedAt:remote.changedAt,
+    revision:remote.revision,dirty:false,urgent:false,pending:undefined,failures:0,retryAt:0,
+    generation:moved?current.generation+1:current.generation,
+  };
+}
+function apply(key:string,remote:PlaybackProgress,outcome:Outcome) {
+  return change(key,current=>current&&!current.blocked?merge(current,remote,outcome):current);
+}
+function retryable(error:unknown) {
+  return !(error instanceof SyncError) || error.status>=500 || [408,425,429].includes(error.status);
+}
+
+async function performSync(key:string,readRemote:boolean) {
+  let entry = await read(key);
+  if(!entry || entry.blocked)return;
+  if(!readRemote && (!entry.dirty || entry.retryAt>Date.now()))return;
+  const outcome:Outcome = {adopted:false};
   try {
-    if(entry.dirty && entry.revision<0 && !entry.pending)entry = await reconcile(entry);
-    // Two rounds let an urgent pause flush the snapshot collected during an
-    // older uncertain request, without starting parallel writes.
-    for(let round=0;round<(force?2:1);round++) {
+    // A few rounds: learn the revision, resolve a concurrent write, then
+    // flush a snapshot that changed while the previous request was in flight.
+    // Starting playback always attempts an upload, even during backoff.
+    for(let round=0;round<4 && entry?.dirty && ((readRemote&&round===0) || entry.retryAt<=Date.now());round++) {
+      if(entry.revision<0 && !entry.pending) { entry = await apply(key,await fetchRemote(entry),outcome); continue; }
       entry = await change(key,current=>{
-        if(!current || current.blocked || current.conflict || !current.dirty || current.revision<0)return current;
-        return current.pending?current:{...current,pending:{...current.snapshot,baseRevision:current.revision,mutationId:uuid(),generation:current.generation}};
+        if(!current || current.blocked || !current.dirty || current.revision<0 || current.pending)return current;
+        return {...current,urgent:false,pending:{
+          ...current.snapshot,changedAt:current.changedAt,baseRevision:current.revision,mutationId:uuid(),generation:current.generation,
+        }};
       });
-      if(!entry?.pending || entry.conflict || entry.blocked)break;
-      const pending = entry.pending;
-      const {generation,...body} = pending;
-      const ack = await request<PlaybackProgress>(endpoint(entry),{
-        method:'PUT',headers:{'Content-Type':'application/json','X-Redread-Server':entry.serverId},body:JSON.stringify(body),keepalive:true,
-      });
-      validateProgress(entry,ack);
-      if(ack.mutationId!==pending.mutationId||ack.revision!==pending.baseRevision+1||ack.completed!==pending.completed||Math.abs(ack.positionMs-pending.positionMs)>2000)throw new SyncError(400,'Ungültige Sync-Bestätigung · lokale Position bleibt gespeichert');
-      entry = await change(key,current=>{
-        if(!current || current.pending?.mutationId!==pending.mutationId)return current;
-        const dirty = current.generation!==generation;
-        return {...current,revision:ack.revision,pending:undefined,dirty,
-          snapshot:dirty?current.snapshot:{positionMs:ack.positionMs,completed:ack.completed},failures:0,retryAt:dirty?Date.now()+10000:0};
-      });
+      if(!entry?.pending || entry.blocked)break;
+      const sent = entry;
+      const {generation:_generation,...body} = sent.pending!;
+      try {
+        const ack = validate(sent,await request<PlaybackProgress>(endpoint(sent),{
+          method:'PUT',headers:{'Content-Type':'application/json','X-Redread-Server':sent.serverId},body:JSON.stringify(body),keepalive:true,
+        }));
+        if(ack.mutationId!==body.mutationId)throw new SyncError(502,'Ungültige Sync-Bestätigung · Position lokal gespeichert');
+        entry = await change(key,current=>current?.pending?.mutationId===body.mutationId?acknowledged(current,ack):current);
+      } catch(error) {
+        // 409 is definitive: another device wrote first. Merge and continue.
+        if(!(error instanceof SyncError && error.status===409 && error.current))throw error;
+        entry = await apply(key,validate(sent,error.current),outcome);
+      }
     }
-    if(read && entry && !entry.pending && !entry.conflict && !entry.blocked)entry = await reconcile(entry);
-    publish(key,entry);
+    if(readRemote && entry && !entry.dirty && !entry.blocked)entry = await apply(key,await fetchRemote(entry),outcome);
+    publish(entry,outcome.adopted?'Neuere Position von anderem Gerät übernommen':'');
   } catch(error) {
     entry = await change(key,current=>{
       if(!current)return current;
-      if(error instanceof SyncError && error.status===409 && error.current)return {...current,conflict:error.current,pending:undefined};
-      if(error instanceof SyncError && error.status>=400 && error.status<500 && ![408,429].includes(error.status))return {...current,blocked:error.status===404?'Audiofassung nicht mehr verfügbar':error.message};
+      if(!retryable(error)) {
+        const blocked = error instanceof SyncError && error.status===404 ? 'Audiofassung nicht mehr verfügbar'
+          : error instanceof SyncError && error.status===412 ? 'Server wurde neu eingerichtet · Seite neu laden'
+          : `Sync abgelehnt: ${error instanceof Error?error.message:'unbekannter Fehler'}`;
+        return {...current,blocked,pending:undefined};
+      }
       const failures = current.failures+1;
       return {...current,failures,retryAt:Date.now()+Math.min(60000,2000*2**Math.min(failures-1,5))};
     });
-    publish(key,entry,entry?.conflict||entry?.blocked?'':'Verbindung unterbrochen · Position lokal gespeichert');
+    publish(entry,entry?.blocked?'':entry?.dirty?'Server nicht erreichbar · Position lokal gespeichert':'Server nicht erreichbar · lokale Position verwendet');
   }
 }
-async function sync(key:string,read=false,force=false):Promise<void> {
+async function sync(key:string,readRemote=false,urgent=false):Promise<void> {
   const active = running.get(key);
-  if(active) { await active; if(read||force)return sync(key,read,force); return; }
-  const job = performSync(key,read,force);
+  if(active) { await active; if(readRemote||urgent)return sync(key,readRemote,urgent); return; }
+  const job = performSync(key,readRemote).catch(()=>{ /* Local storage failed; reported by callers. */ });
   running.set(key,job);
   try { await job; } finally { if(running.get(key)===job)running.delete(key); }
 }
 async function flushPending() {
   try {
+    const now = Date.now();
     for(const entry of await allEntries()) {
-      if(entry.dirty&&!entry.conflict&&!entry.blocked&&entry.retryAt<=Date.now())void sync(entry.key).catch(()=>{});
+      if(!entry.dirty && !entry.pending && now-entry.seenAt>STALE_MS) { void change(entry.key,current=>current&&!current.dirty&&!current.pending&&now-current.seenAt>STALE_MS?null:current); continue; }
+      if(entry.dirty&&!entry.blocked&&entry.retryAt<=now)void sync(entry.key);
     }
-  } catch { /* The player exposes unavailable local storage; do not upload without it. */ }
+  } catch { /* The player reports unavailable local storage; never upload without it. */ }
 }
 export function startPlaybackSync() {
   if(started)return;
   started = true;
   void flushPending();
-  window.setInterval(()=>void flushPending(),2000);
-  window.addEventListener('online',()=>void flushPending());
+  window.setInterval(()=>void flushPending(),3000);
+  window.addEventListener('online',()=>{
+    // Connectivity is back: retry immediately instead of waiting for backoff.
+    void allEntries().then(entries=>Promise.all(entries.filter(entry=>entry.dirty&&!entry.blocked).map(entry=>
+      change(entry.key,current=>current&&{...current,retryAt:0})))).then(flushPending,()=>{});
+  });
 }
+
 export class PlaybackSync {
   private constructor(readonly key:string) {}
   static async open(articleId:string,audioId:string) {
     startPlaybackSync();
-    let serverId = localStorage.getItem('redread-playback-server') || '';
+    let serverId = '';
+    try { serverId = localStorage.getItem('redread-playback-server') || ''; } catch { /* Private mode */ }
     try {
       const health = await request<{serverId:string}>('/api/health');
       if(!health.serverId)throw new SyncError(400,'Server für Fortschrittssync aktualisieren.');
       serverId = health.serverId;
-      localStorage.setItem('redread-playback-server',serverId);
-    } catch(error) { if(!serverId || error instanceof SyncError)throw error; }
-    // Every player instance owns its baseline. Never reuse sessionStorage IDs:
-    // duplicated tabs inherit them and would silently share acknowledgements.
-    const key = `${serverId}:${articleId}:${audioId}:${uuid()}`;
-    await change(key,entry=>entry || {
-      key,serverId,articleId,audioId,snapshot:{positionMs:0,completed:false},
-      revision:-1,generation:0,dirty:false,changedAt:0,retryAt:0,failures:0,
+      try { localStorage.setItem('redread-playback-server',serverId); } catch { /* Private mode */ }
+    } catch(error) { if(!serverId || (error instanceof SyncError && !retryable(error)))throw error; }
+    const key = entryKey(serverId,articleId,audioId);
+    // Opening an episode is an explicit retry: lift blocks from earlier sessions.
+    await change(key,entry=>entry ? {...entry,blocked:undefined,failures:0,retryAt:0,seenAt:Date.now()} : {
+      key,serverId,articleId,audioId,snapshot:{positionMs:0,completed:false},changedAt:0,
+      revision:-1,generation:0,dirty:false,retryAt:0,failures:0,seenAt:Date.now(),
     });
     return new PlaybackSync(key);
   }
@@ -188,67 +287,34 @@ export class PlaybackSync {
     let set = listeners.get(this.key);
     if(!set)listeners.set(this.key,set=new Set());
     set.add(listener);
-    publish(this.key);
+    void read(this.key).then(entry=>{ if(entry&&set.has(listener))listener({entry,message:status(entry)}); }).catch(()=>{});
     return ()=>{set.delete(listener);if(!set.size)listeners.delete(this.key);};
   }
+  /** Upload local changes, then read the server state. Falls back to the local snapshot offline. */
   async prepare() {
-    let current = await change(this.key,e=>e);
-    if(!current)return;
-    const previous = (await allEntries()).filter(entry=>entry.key!==this.key&&sameAudio(entry,current!));
-    // Recover uncertain writes from a closed player before fetching the resume
-    // position. Separate keys preserve each writer's own CAS baseline.
-    await Promise.all(previous.filter(entry=>entry.dirty&&!entry.conflict&&!entry.blocked).map(entry=>sync(entry.key,false,true)));
     await sync(this.key,true,true);
-    current = await change(this.key,e=>e);
-    if(current && current.revision<0 && !current.dirty && current.failures>0) {
-      const cached = previous.filter(entry=>!entry.blocked&&(entry.dirty||entry.revision>=0)).sort((a,b)=>(b.changedAt||0)-(a.changedAt||0))[0];
-      if(cached)current = await change(this.key,entry=>entry&&!entry.dirty&&entry.revision<0?{
-        ...entry,snapshot:cached.snapshot,revision:cached.revision,generation:cached.generation,
-        changedAt:cached.changedAt,dirty:cached.dirty,pending:cached.pending,conflict:cached.conflict,
-      }:entry);
-    }
-    publish(this.key,current);
-    return current?.snapshot;
+    const entry = await read(this.key);
+    return entry?.snapshot;
+  }
+  /** Upload pending local changes now, without recording a new position. */
+  async flush() {
+    const entry = await change(this.key,current=>current&&current.dirty&&current.retryAt>0?{...current,retryAt:0,urgent:true}:current);
+    if(entry?.dirty)await sync(this.key,false,true);
   }
   async checkpoint(positionMs:number,completed:boolean,force=false) {
     if(!Number.isFinite(positionMs))return;
     const snapshot = {positionMs:Math.max(0,Math.round(positionMs)),completed};
     const entry = await change(this.key,current=>{
       if(!current)return current;
-      if(current.snapshot.positionMs===snapshot.positionMs&&current.snapshot.completed===snapshot.completed)return current;
-      return {...current,snapshot,dirty:true,generation:current.generation+1,changedAt:Date.now(),retryAt:force?0:current.dirty?current.retryAt:Date.now()+10000};
-    });
-    publish(this.key,entry);
-    if(force)await sync(this.key,false,true);
-  }
-  async resolve(useServer:boolean,recoveryKey?:string) {
-    await running.get(this.key);
-    if(recoveryKey)await running.get(recoveryKey);
-    const entry = await change(this.key,e=>e);
-    if(!entry)return;
-    const recovery = recoveryKey?await change(recoveryKey,e=>e):undefined;
-    if(recoveryKey&&(!recovery||!sameAudio(entry,recovery)))return;
-    // A choice applies to a freshly read revision, never to a stale dialog.
-    const remote = await request<PlaybackProgress>(endpoint(entry));
-    validateProgress(entry,remote);
-    let applied = false;
-    const next = await change(this.key,current=>{
-      if(!current||current.generation!==entry.generation||current.revision!==entry.revision||current.pending?.mutationId!==entry.pending?.mutationId)return current;
-      applied = true;
+      if(current.snapshot.positionMs===snapshot.positionMs&&current.snapshot.completed===snapshot.completed) {
+        return force&&current.dirty&&current.retryAt>0?{...current,retryAt:0,urgent:true}:current;
+      }
       return {
-        ...current,snapshot:useServer?{positionMs:remote.positionMs,completed:remote.completed}:recovery?.snapshot||current.snapshot,
-        revision:remote.revision,dirty:!useServer,pending:undefined,conflict:undefined,blocked:undefined,
-        generation:current.generation+1,changedAt:Date.now(),failures:0,retryAt:0,
+        ...current,snapshot,dirty:true,generation:current.generation+1,changedAt:Date.now(),urgent:force||current.urgent,
+        retryAt:force?0:current.dirty?current.retryAt:Date.now()+SYNC_DELAY_MS,
       };
     });
-    if(!applied)throw new Error('Die lokale Position hat sich geändert. Bitte erneut wählen.');
-    if(recovery) {
-      await change(recovery.key,current=>current&&current.generation===recovery.generation&&current.pending?.mutationId===recovery.pending?.mutationId?{
-        ...current,dirty:false,pending:undefined,conflict:undefined,blocked:'Position in anderem Player übernommen',
-      }:current);
-    }
-    publish(this.key,next);
-    if(!useServer)await sync(this.key,false,true);
-    return next?.snapshot;
+    publish(entry);
+    if(force)await sync(this.key,false,true);
   }
 }

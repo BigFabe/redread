@@ -12,9 +12,11 @@ export type PlayableArticle = Article & {versionId?: string};
 export interface PlaybackProgress {
   articleId: string; audioId: string; positionMs: number; completed: boolean;
   revision: number; mutationId: string; updatedAt: string;
+  /** Client time (epoch ms) of the listening change; orders devices, last listened wins. */
+  changedAt: number;
 }
 export interface PlaybackMutation {
-  positionMs: number; completed: boolean; baseRevision: number; mutationId: string;
+  positionMs: number; completed: boolean; baseRevision: number; mutationId: string; changedAt?: number;
 }
 export interface Settings {
   theme: 'light' | 'dark' | 'auto';

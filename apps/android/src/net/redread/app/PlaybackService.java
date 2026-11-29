@@ -16,9 +16,13 @@ public final class PlaybackService extends Service {
     private AudioFocusRequest focus;
     private ProgressSync sync;
     private ProgressSync.Key key;
-    private boolean prepared, resumeOnGain, restoring, seekPending, completed, wantPlay, conflict;
+    private boolean prepared, resumeOnGain, restoring, seekPending, completed, wantPlay;
     private boolean seekIsRestore, replayAfterRestore, checkpointReady;
     private int generation, operation, seekTarget, heartbeat;
+    // What this player last reported or restored. A paused player must never
+    // overwrite a newer position adopted from another device with its stale one.
+    private int reportedPosition = -1;
+    private boolean reportedCompleted;
     private Integer queuedSeek;
     private Intent pendingLoad;
     private boolean pendingStop;
@@ -92,12 +96,12 @@ public final class PlaybackService extends Service {
             key = next; id = nextId; base = nextBase; audioId = nextAudio; serverId = nextServer;
             title = intent.getStringExtra("title"); if (title == null) title = "redread";
             loadChapters(intent);
-            error = ""; syncStatus = "Checking progress…"; conflict = false; completed = false; wantPlay = true;
+            error = ""; syncStatus = "Checking progress…"; completed = false; wantPlay = true;
             speed = getSharedPreferences("redread", 0).getFloat("speed", 1f);
             final int loaded = generation;
             sync.listen(snapshot -> {
                 if (current != this || generation != loaded || !key.same(snapshot.key)) return;
-                syncStatus = snapshot.status; conflict = snapshot.conflict; update();
+                syncStatus = snapshot.status; update();
             });
             session.setMetadata(new MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, title).putString(MediaMetadata.METADATA_KEY_ARTIST, "redread").build());
             player = new MediaPlayer();
@@ -189,11 +193,16 @@ public final class PlaybackService extends Service {
     }
     private boolean valid(MediaPlayer p, int loaded) { return current == this && generation == loaded && player == p; }
     private void checkpoint(boolean flush) {
-        if (prepared && checkpointReady && !restoring && !seekPending && key != null)
-            sync.snapshot(key, completed ? duration() : position(), completed, flush);
+        if (!prepared || !checkpointReady || restoring || seekPending || key == null) return;
+        int value = completed ? duration() : position();
+        if (reportedPosition >= 0 && reportedCompleted == completed && Math.abs(value - reportedPosition) < 500) {
+            if (flush) sync.flush(key);
+            return;
+        }
+        reportedPosition = value; reportedCompleted = completed;
+        sync.snapshot(key, value, completed, flush);
     }
     boolean playing() { return prepared && player != null && player.isPlaying(); }
-    boolean hasConflict() { return conflict; }
     boolean playRequested() { return wantPlay; }
     int identityGeneration() { return generation; }
     int position() { return prepared && player != null ? completed ? duration() : seekPending ? seekTarget : player.getCurrentPosition() : 0; }
@@ -226,11 +235,13 @@ public final class PlaybackService extends Service {
         syncStatus = "Checking progress…"; update();
         sync.open(key, snapshot -> {
             if (!valid(expected, loaded) || operation != request || playing()) return;
-            syncStatus = snapshot.status; conflict = snapshot.conflict; completed = snapshot.completed;
+            syncStatus = snapshot.status; completed = snapshot.completed;
             replayAfterRestore = completed && wantPlay;
             int target = Math.min(duration(), snapshot.position);
             if (replayAfterRestore) target = 0;
             else if (!completed && wantPlay) target = Math.max(0, target - RESUME_REWIND_MS);
+            // The resume rewind itself is not progress; replaying a finished episode is.
+            reportedPosition = target; reportedCompleted = completed;
             if (target != player.getCurrentPosition()) beginSeek(target, true);
             else {
                 restoring = false;
@@ -261,21 +272,6 @@ public final class PlaybackService extends Service {
         if (abandonFocus) audio.abandonAudioFocusRequest(focus);
         stopForeground(false);
     }
-    /** User-initiated only. Pause while resolving, so an eventual callback cannot jump running audio. */
-    void resolveConflict(boolean keepLocal) {
-        if (!prepared || restoring || seekPending || !conflict) return;
-        pause(); restoring = true;
-        final int loaded = generation, request = ++operation;
-        final MediaPlayer expected = player;
-        syncStatus = "Resolving progress…"; update();
-        sync.resolve(key, keepLocal, snapshot -> {
-            if (!valid(expected, loaded) || operation != request || playing()) return;
-            syncStatus = snapshot.status; conflict = snapshot.conflict; completed = snapshot.completed;
-            replayAfterRestore = false;
-            if (!keepLocal && !snapshot.conflict) beginSeek(Math.min(duration(), snapshot.position), true);
-            else { restoring = false; update(); }
-        });
-    }
     void stopPlayback() {
         pause(); pendingLoad = null;
         if (seekPending && !seekIsRestore) { pendingStop = true; return; }
@@ -303,6 +299,7 @@ public final class PlaybackService extends Service {
     }
     private void releasePlayer() {
         generation++; operation++; prepared = false; restoring = false; seekPending = false; queuedSeek = null; wantPlay = false; checkpointReady = false;
+        reportedPosition = -1;
         pendingLoad = null; pendingStop = false; chapters.clear();
         handler.removeCallbacks(persist);
         if (player != null) { player.release(); player = null; }

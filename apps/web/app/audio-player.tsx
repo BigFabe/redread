@@ -85,7 +85,7 @@ export default function AudioPlayer({ article, onClose, onOpen, audioRef, playRe
       </button>
       <div className="player-transport">
         <button className="icon-button player-skip" aria-label="Back 15 seconds" disabled={progress.starting} onClick={() => seek((audio.current?.currentTime || 0) - 15)}><SkipIcon/></button>
-        <button className="player-toggle" aria-label={progress.resolving?'Hörposition wird abgeglichen':progress.starting?'Start abbrechen':paused?'Abspielen':'Pausieren'} onClick={() => { if (progress.starting||!paused) progress.pause(); else progress.play(); }} disabled={!!error||progress.resolving}>
+        <button className="player-toggle" aria-label={progress.starting?'Start abbrechen':paused?'Abspielen':'Pausieren'} onClick={() => { if (progress.starting||!paused) progress.pause(); else progress.play(); }} disabled={!!error}>
           {progress.starting||waiting&&!paused?<LoaderCircle size={21} className="spin"/>:paused?<Play size={21} fill="currentColor"/>:<Pause size={21} fill="currentColor"/>}
         </button>
         <button className="icon-button player-skip" aria-label="15 Sekunden vor" disabled={progress.starting} onClick={() => seek((audio.current?.currentTime || 0) + 15)}><SkipIcon forward/></button>
@@ -114,7 +114,7 @@ export default function AudioPlayer({ article, onClose, onOpen, audioRef, playRe
         <ol>{chapters.map((chapter,index)=><li key={index}><button type="button" aria-current={index===chapterIndex?'true':undefined} disabled={chapterDisabled} onClick={()=>{seek(chapter.startTime);chapterMenu.current?.hidePopover();chapterButton.current?.focus();}}><small>{index+1}</small><span>{chapter.title}</span><time>{timestamp(chapter.startTime/rate)}</time></button></li>)}</ol>
       </div>
     </nav>}
-    <div className="player-sync" role="status"><span>{progress.message}</span>{progress.entry?.conflict&&<div className="player-sync-actions"><button type="button" disabled={progress.starting} onClick={()=>progress.resolve(true)}>Serverstand übernehmen</button><button type="button" disabled={progress.starting} onClick={()=>progress.resolve(false)}>Hier fortsetzen</button></div>}{progress.recoveries?.slice(0,1).map(entry=><div className="player-sync-recovery" key={entry.key}><span>Weitere lokale Position: {timestamp(entry.snapshot.positionMs/1000)}{entry.snapshot.completed?' · abgeschlossen':''}{progress.recoveries!.length>1?` · ${progress.recoveries!.length} gespeichert`:''}</span><div className="player-sync-actions"><button type="button" disabled={progress.starting} onClick={()=>progress.resolve(false,entry.key)}>Diese Position übernehmen</button><button type="button" disabled={progress.starting} onClick={()=>progress.resolve(true,entry.key)}>Serverstand behalten</button></div></div>)}</div>
+    <div className="player-sync" role="status"><span>{progress.message}</span></div>
     {error&&<p className="player-error" role="alert">{error}</p>}
   </section>;
 }

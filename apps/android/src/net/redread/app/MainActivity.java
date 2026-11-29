@@ -18,8 +18,8 @@ public final class MainActivity extends Activity {
     private final Handler handler = new Handler();
     private LinearLayout root, list, playerBox;
     private TextView status, playerTitle, time, miniSync, fullSync;
-    private Button miniSpeedButton, speedButton, resolveButton, chapterButton;
-    private LinearLayout conflictControls, chapterControls;
+    private Button miniSpeedButton, speedButton, chapterButton;
+    private LinearLayout chapterControls;
     private ImageButton toggle, fullToggle, chapterPrevious, chapterNext;
     private AlertDialog chapterDialog;
     private PlaybackService chapterPlayer;
@@ -116,7 +116,6 @@ public final class MainActivity extends Activity {
         toggle = icon("play", "Play", this::togglePlayback); mini.addView(toggle); mini.addView(icon("down", "Open player", this::showPlayer)); playerBox.addView(mini);
         miniProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal); miniProgress.setProgressTintList(android.content.res.ColorStateList.valueOf(RED)); playerBox.addView(miniProgress, new LinearLayout.LayoutParams(-1, dp(2)));
         miniSync = text("", 12, MUTED); playerBox.addView(miniSync);
-        resolveButton = button("Resolve progress conflict", this::showPlayer); resolveButton.setVisibility(View.GONE); playerBox.addView(resolveButton);
         root.addView(playerBox);
     }
     private void showPlayer() {
@@ -142,11 +141,6 @@ public final class MainActivity extends Activity {
         });
         time = text("", 12, MUTED); panel.addView(time);
         fullSync = text("", 13, MUTED); panel.addView(fullSync);
-        conflictControls = column();
-        conflictControls.addView(text("Another device saved a different position. Your local position is kept until you choose.", 13, MUTED));
-        conflictControls.addView(button("Use server position", () -> { if (PlaybackService.current != null) PlaybackService.current.resolveConflict(false); }));
-        conflictControls.addView(button("Continue here", () -> { if (PlaybackService.current != null) PlaybackService.current.resolveConflict(true); }));
-        panel.addView(conflictControls);
         LinearLayout controls = row(); controls.addView(button("−15 s", () -> { if (PlaybackService.current != null) PlaybackService.current.seek(PlaybackService.current.position()-15000); }), new LinearLayout.LayoutParams(0, dp(48), 1));
         fullToggle = icon("play", "Play", this::togglePlayback); controls.addView(fullToggle, new LinearLayout.LayoutParams(0, dp(48), 1));
         controls.addView(button("+30 s", () -> { if (PlaybackService.current != null) PlaybackService.current.seek(PlaybackService.current.position()+30000); }), new LinearLayout.LayoutParams(0, dp(48), 1));
@@ -332,9 +326,9 @@ public final class MainActivity extends Activity {
         String speedLabel = java.text.NumberFormat.getNumberInstance().format(p.speed) + "×";
         miniSpeedButton.setText(speedLabel); miniSpeedButton.setContentDescription("Playback speed: " + speedLabel); miniSpeedButton.setTooltipText(miniSpeedButton.getContentDescription());
         miniProgress.setMax(p.duration()); miniProgress.setProgress(p.position());
-        miniSync.setText(p.syncStatus); resolveButton.setVisibility(p.hasConflict() ? View.VISIBLE : View.GONE);
+        miniSync.setText(p.syncStatus);
         if (playerDialog != null && playerDialog.isShowing()) {
-            fullSync.setText(p.syncStatus); conflictControls.setVisibility(p.hasConflict() ? View.VISIBLE : View.GONE);
+            fullSync.setText(p.syncStatus);
             fullTitle.setText(p.title); fullToggle.setImageDrawable(new Glyph(active ? "pause" : "play", RED)); fullToggle.setContentDescription(active ? "Pause" : "Play");
             speedButton.setText(speedLabel); speedButton.setContentDescription("Playback speed: " + speedLabel); speedButton.setTooltipText(speedButton.getContentDescription());
             if (!seeking) { seek.setMax(p.duration()); seek.setProgress(p.position()); }

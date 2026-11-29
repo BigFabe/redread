@@ -8,14 +8,17 @@ const RESUME_REWIND_MS = 10000;
 export function usePlaybackProgress(articleId:string,audioId:string,audio:RefObject<HTMLAudioElement|null>) {
   const [view,setView] = useState<SyncView>({message:'Hörposition wird geladen…'});
   const [starting,setStarting] = useState(false);
-  const [resolving,setResolving] = useState(false);
-  const controls = useRef({play:()=>{},pause:()=>{},seek:(_value:number)=>{},resolve:(_useServer:boolean,_recoveryKey?:string)=>{}});
+  const controls = useRef({play:()=>{},pause:()=>{},seek:(_value:number)=>{}});
   useEffect(()=>{
     const element = audio.current;
     if(!element)return;
     let disposed = false, restoring = false, active = false, completed = false;
-    let token = 0, pendingPlay = false, resolutionLocked = false;
+    let token = 0, pendingPlay = false;
     let pendingSeek:number|undefined;
+    // What this player last reported or restored. A player only reports
+    // positions it actually moved to: a paused player must not overwrite a
+    // newer position adopted from another device with its stale media time.
+    let reported:{positionMs:number;completed:boolean}|undefined;
     let sync:PlaybackSync|undefined;
     let unsubscribe = ()=>{};
     const waiters = new Set<()=>void>();
@@ -53,12 +56,15 @@ export function usePlaybackProgress(articleId:string,audioId:string,audio:RefObj
       finally { restoring = false; }
     }
     async function save(force=false) {
-      if(!sync || !active || restoring || resolutionLocked || (element!.seeking&&pendingSeek===undefined) || element!.readyState<1)return;
-      try { await sync.checkpoint(pendingSeek===undefined?element!.currentTime*1000:pendingSeek*1000,completed,force); }
+      if(!sync || !active || restoring || (element!.seeking&&pendingSeek===undefined) || element!.readyState<1)return;
+      const positionMs = Math.round(pendingSeek===undefined?element!.currentTime*1000:pendingSeek*1000);
+      const unchanged = reported && reported.completed===completed && Math.abs(reported.positionMs-positionMs)<500;
+      if(!unchanged)reported = {positionMs,completed};
+      try { if(unchanged) { if(force)await sync.flush(); } else await sync.checkpoint(positionMs,completed,force); }
       catch { if(!disposed)setView({message:'Position konnte nicht lokal gespeichert werden · Browserspeicher prüfen'}); }
     }
     async function play() {
-      if(pendingPlay || resolutionLocked || !element!.paused)return;
+      if(pendingPlay || !element!.paused)return;
       const attempt = ++token;
       pendingPlay = true; setStarting(true);
       try {
@@ -75,7 +81,10 @@ export function usePlaybackProgress(articleId:string,audioId:string,audio:RefObj
           // A cancelled/blocked autoplay must not repeatedly subtract time.
           active = false;
           completed = snapshot.completed;
-          await restore(snapshot.completed?0:Math.max(0,snapshot.positionMs-RESUME_REWIND_MS));
+          const target = snapshot.completed?0:Math.max(0,snapshot.positionMs-RESUME_REWIND_MS);
+          await restore(target);
+          // The rewind itself is not progress; replaying a finished episode is.
+          reported = {positionMs:Math.round(target),completed:snapshot.completed};
         }
         if(disposed||attempt!==token)return;
         completed = false;
@@ -89,49 +98,18 @@ export function usePlaybackProgress(articleId:string,audioId:string,audio:RefObj
       }
     }
     function pause() {
-      // A resolution can already have committed a fresh server revision. Do
-      // not cancel its matching audio restore or allow stale checkpoints.
-      if(resolutionLocked)return;
       ++token; pendingPlay=false; setStarting(false); element!.pause();
     }
     function seek(value:number) {
-      if(!sync || pendingPlay || resolutionLocked || !Number.isFinite(element!.duration))return;
+      if(!sync || pendingPlay || !Number.isFinite(element!.duration))return;
       ++token; active = true; completed = false;
       const target = Math.max(0,Math.min(value,element!.duration));
       pendingSeek = target;
       // Persist explicit intent even if the player closes before seeked fires.
-      void sync.checkpoint(target*1000,false).catch(()=>{if(!disposed)setView(previous=>({...previous,message:'Position konnte nicht lokal gespeichert werden'}));});
+      void save();
       element!.currentTime = target;
     }
-    async function resolve(useServer:boolean,recoveryKey?:string) {
-      if(pendingPlay||resolutionLocked)return;
-      pause();
-      const checkpoint = save();
-      // The old media position must never be checkpointed against a revision
-      // committed by this choice, even if a later storage/seek operation fails.
-      active=false;
-      const attempt = ++token;
-      resolutionLocked=true; pendingPlay=true; setResolving(true); setStarting(true);
-      try {
-        await checkpoint;
-        const snapshot = await sync?.resolve(useServer,recoveryKey);
-        if(disposed||attempt!==token)return;
-        if(snapshot&&(useServer||recoveryKey)) {
-          // Disable checkpoints before the asynchronous seek, including if
-          // seeking fails or the player closes after the database commit.
-          active=false; completed = snapshot.completed; pendingSeek=undefined;
-          // Adopting a completed episode must not turn it into a replay.
-          await restore(snapshot.positionMs);
-        }
-      } catch(error) {
-        if(!disposed&&attempt===token)setView(previous=>({...previous,message:error instanceof Error?error.message:'Server nicht erreichbar · Auswahl erneut versuchen'}));
-      } finally {
-        resolutionLocked=false;
-        if(!disposed)setResolving(false);
-        if(attempt===token){pendingPlay=false;if(!disposed)setStarting(false);}
-      }
-    }
-    function playing() { if(resolutionLocked){element!.pause();return;} active=true; completed=false; void save(true); }
+    function playing() { active=true; completed=false; void save(true); }
     function paused() { if(!pendingPlay&&!element!.ended)void save(true); }
     function seeked() { if(!restoring&&active) {pendingSeek=undefined;completed=false;void save(true);} }
     function ended() { active=true;completed=true;void save(true); }
@@ -141,7 +119,7 @@ export function usePlaybackProgress(articleId:string,audioId:string,audio:RefObj
     element.addEventListener('playing',playing); element.addEventListener('pause',paused);
     element.addEventListener('seeked',seeked); element.addEventListener('ended',ended);
     document.addEventListener('visibilitychange',hidden); window.addEventListener('pagehide',leaving);
-    controls.current = {play:()=>void play(),pause,seek,resolve:(value,recoveryKey)=>void resolve(value,recoveryKey)};
+    controls.current = {play:()=>void play(),pause,seek};
     void play();
     return ()=>{
       disposed=true; ++token;
@@ -151,14 +129,13 @@ export function usePlaybackProgress(articleId:string,audioId:string,audio:RefObj
       element.removeEventListener('playing',playing); element.removeEventListener('pause',paused);
       element.removeEventListener('seeked',seeked); element.removeEventListener('ended',ended);
       document.removeEventListener('visibilitychange',hidden); window.removeEventListener('pagehide',leaving);
-      controls.current = {play:()=>{},pause:()=>{},seek:()=>{},resolve:()=>{}};
+      controls.current = {play:()=>{},pause:()=>{},seek:()=>{}};
     };
   },[articleId,audioId,audio]);
   return {
-    ...view,starting,resolving,
+    ...view,starting,
     play:useCallback(()=>controls.current.play(),[]),
     pause:useCallback(()=>controls.current.pause(),[]),
     seek:useCallback((value:number)=>controls.current.seek(value),[]),
-    resolve:useCallback((useServer:boolean,recoveryKey?:string)=>controls.current.resolve(useServer,recoveryKey),[]),
   };
 }
