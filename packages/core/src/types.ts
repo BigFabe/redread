@@ -26,7 +26,7 @@ export interface Settings {
   publicUrl: string; feedTitle: string;
   articleConcurrency: number; llmConcurrency: number; ttsConcurrency: number; llmChunkChars: number;
 }
-export type PublicSettings = Omit<Settings,'llmHeaders'> & { llmHeaders: string; hasLlmHeaders: boolean; hasLlmKey: boolean; hasTtsKey: boolean; envFields: string[]; overriddenFields: string[] };
+export type PublicSettings = Omit<Settings,'llmHeaders'> & { llmHeaders: Record<string,string|null>; hasLlmKey: boolean; hasTtsKey: boolean; envFields: string[]; overriddenFields: string[] };
 export const busy = (status: Status) => ['queued', 'preparing', 'speaking', 'cancelling'].includes(status);
 export const defaults: Settings = {
   theme: 'light',

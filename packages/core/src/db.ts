@@ -6,7 +6,7 @@ import { Article, AudioVersion, PlaybackProgress, PlaybackMutation, ReprocessMod
 import { environmentSettings } from './env';
 import { resolveDataDir } from './data-path';
 import { chaptersFromRecipe } from './chapters';
-import { legacyOpenCodeHeaders } from './llm-headers';
+import { legacyOpenCodeHeaders, publicLlmHeaders } from './llm-headers';
 
 export const dataDir = resolveDataDir(process.cwd(), process.env.DATA_DIR);
 mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -68,7 +68,7 @@ export function resetSettings() {
 }
 export function publicSettings() {
   const s = settings();
-  return { ...s, llmKey: '', ttsKey: '', llmHeaders: '', hasLlmHeaders: Object.keys(s.llmHeaders).length > 0, hasLlmKey: !!s.llmKey, hasTtsKey: !!s.ttsKey, envFields: Object.keys(environmentSettings()), overriddenFields: Object.keys(storedSettings()) };
+  return { ...s, llmKey: '', ttsKey: '', llmHeaders: publicLlmHeaders(s.llmHeaders), hasLlmKey: !!s.llmKey, hasTtsKey: !!s.ttsKey, envFields: Object.keys(environmentSettings()), overriddenFields: Object.keys(storedSettings()) };
 }
 export function saveSettings(s: Settings) {
   // Persist overrides shared by web and worker across restarts. Never change .env

@@ -8,7 +8,7 @@ import { languageVoices } from '@redread/core/language';
 import { customVoices } from '@redread/core/voices';
 import { createVoiceSample, listVoiceSamples, voiceSampleFile } from '@redread/core/voice-samples';
 import { prepareText, speech } from '@redread/core/pipeline';
-import { parseLlmHeaders } from '@redread/core/llm-headers';
+import { normalizeLlmHeaders, parseLlmHeaders } from '@redread/core/llm-headers';
 import { extractArticle } from '@redread/core/extract';
 import { extensionOrigin, extensionImport } from '@redread/core/extension-access';
 export const runtime = 'nodejs';
@@ -20,7 +20,7 @@ const settingsSchema = z.object({
   ttsProvider: z.enum(['openai','fish']).default('openai'),
   llmUrl: httpUrl, ttsUrl: httpUrl, llmModel: z.string().trim().max(200), ttsModel: z.string().trim().max(200),
   llmKey: z.string().max(2000).optional(), ttsKey: z.string().max(2000).optional(),
-  llmHeaders: z.string().trim().max(16000).optional(),
+  llmHeaders: z.union([z.record(z.string(),z.string().nullable()),z.string().trim().max(16000)]).optional(),
   clearLlmKey: z.boolean().optional(), clearTtsKey: z.boolean().optional(),
   fishNormalize: z.boolean().optional(), fishTemperature: z.number().min(0).max(1).optional(),
   prompt: z.string().trim().min(1).max(20000), voice:z.string().trim().max(200),
@@ -95,7 +95,8 @@ async function handleRequest(req: Request, context: Context) {
       const {clearLlmKey,clearTtsKey,llmHeaders,...values} = input;
       values.languageVoices=languageVoices(input.languageVoices ?? current.languageVoices);
       values.customVoices=customVoices(input.customVoices ?? current.customVoices);
-      const headers = llmHeaders ? parseLlmHeaders(llmHeaders) : current.llmHeaders;
+      const headers = typeof llmHeaders === 'string' ? (llmHeaders ? parseLlmHeaders(llmHeaders) : current.llmHeaders)
+        : llmHeaders === undefined ? current.llmHeaders : normalizeLlmHeaders(llmHeaders,current.llmHeaders);
       saveSettings({...current,...values,llmHeaders:headers,llmKey:clearLlmKey ? '' : input.llmKey || current.llmKey, ttsKey:clearTtsKey ? '' : input.ttsKey || current.ttsKey});
       return json(publicSettings());
     }

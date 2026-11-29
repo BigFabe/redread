@@ -11,7 +11,7 @@ import CustomVoices, {VoiceSelect} from './custom-voices';
 import type {CustomVoice} from '@redread/core/voices';
 import LanguageVoices, { voiceRowsToSettings } from './language-voices';
 import { normalizeArticleText } from '@redread/core/text';
-import { parseLlmHeaders } from '@redread/core/llm-headers';
+import { normalizeLlmHeaders } from '@redread/core/llm-headers';
 import { type Article, type AudioVersion, type PlayableArticle, type ReprocessMode, type PublicSettings, type Status, busy } from '@redread/core/types';
 
 type CardArticle = Omit<Article,'original'|'script'|'recipe'> & {excerpt:string;wordCount:number;hasScript:boolean};
@@ -248,17 +248,22 @@ function ApiTestButton({provider,disabled}:{provider:'llm'|'tts';disabled:boolea
     </Modal>}
   </div>;
 }
+type HeaderRow = {id:number;name:string;value:string|null};
 function SettingsForm({initial,onSave}:{initial:PublicSettings;onSave:(s:PublicSettings)=>void}) {
   const [s,setS]=useState(initial);
-  const [headerInput,setHeaderInput]=useState('');
+  const [headerRows,setHeaderRows]=useState<HeaderRow[]>(()=>Object.entries(initial.llmHeaders).map(([name,value],id)=>({id,name,value})));
   const [headerError,setHeaderError]=useState('');
+  const [editingHeader,setEditingHeader]=useState(false);
+  const [headerRevision,setHeaderRevision]=useState(0);
+  const nextHeaderId=useRef(headerRows.length);
   const [voiceRows,setVoiceRows]=useState(()=>Object.entries(initial.languageVoices||{}).map(([language,voice])=>({language,voice})));
   const [pending,setPending]=useState(false);
   const [showSaved,setShowSaved]=useState(false);
   const [error,setError]=useState('');
   const [retry,setRetry]=useState(0);
   const form=useRef<HTMLFormElement>(null);
-  const snapshot=JSON.stringify({s,voiceRows});
+  const filledHeaders=headerRows.filter(row=>row.name.trim()||row.value!=='');
+  const snapshot=JSON.stringify({s,voiceRows,filledHeaders});
   const savedSnapshot=useRef(snapshot);
   const failedSnapshot=useRef('');
   const onSaved=useRef(onSave);
@@ -267,11 +272,10 @@ function SettingsForm({initial,onSave}:{initial:PublicSettings;onSave:(s:PublicS
   const sampleRevision=JSON.stringify([s.ttsProvider,s.ttsUrl,s.ttsModel,...(s.ttsProvider==='fish'?[s.fishNormalize,s.fishTemperature]:[])]);
   const samplesDisabled=dirty||pending||!s.ttsModel;
   const field=(key:keyof PublicSettings,value:string|number|boolean)=>setS(prev=>({...prev,[key]:value}));
-  function saveHeaders() {
-    try { parseLlmHeaders(headerInput); }
-    catch(e) { setHeaderError((e as Error).message); return; }
+  function changeHeaders(update:(rows:HeaderRow[])=>HeaderRow[]) {
+    setHeaderRows(update);
+    setHeaderRevision(value=>value+1);
     setHeaderError('');
-    field('llmHeaders',headerInput);
   }
 
   useEffect(()=>{
@@ -282,15 +286,15 @@ function SettingsForm({initial,onSave}:{initial:PublicSettings;onSave:(s:PublicS
   },[dirty,showSaved]);
 
   useEffect(()=>{
-    if(!dirty&&!pending&&!headerInput.trim())return;
+    if(!dirty&&!pending)return;
     const warn=(event:BeforeUnloadEvent)=>{event.preventDefault();event.returnValue='';};
     window.addEventListener('beforeunload',warn);
     return()=>window.removeEventListener('beforeunload',warn);
-  },[dirty,pending,headerInput]);
+  },[dirty,pending]);
 
   useEffect(()=>{
     if(!dirty){setError('');return;}
-    if(pending||failedSnapshot.current===snapshot)return;
+    if(pending||editingHeader||failedSnapshot.current===snapshot)return;
     setError('');
     const timer=setTimeout(async()=>{
       if(!form.current?.checkValidity()){
@@ -300,15 +304,28 @@ function SettingsForm({initial,onSave}:{initial:PublicSettings;onSave:(s:PublicS
       let languageVoices:PublicSettings['languageVoices'];
       try {languageVoices=voiceRowsToSettings(voiceRows);}
       catch(e){setError((e as Error).message);return;}
+      const rows=headerRows.filter(row=>row.name.trim()||row.value!=='');
+      const entries=rows.map(row=>[row.name.trim().toLowerCase(),row.value] as const);
+      const llmHeaders=Object.fromEntries(entries);
+      try {
+        if (entries.some(([name,value])=>!name||value==='')) throw new Error('Enter a name and a value for each header.');
+        if (Object.keys(llmHeaders).length!==entries.length) throw new Error('Use each header name only once.');
+        const placeholders=Object.fromEntries(Object.keys(s.llmHeaders).map(name=>[name,'saved']));
+        normalizeLlmHeaders(llmHeaders,placeholders);
+      } catch(e) {setHeaderError((e as Error).message);return;}
       setPending(true);
       try {
-        const saved=await api<PublicSettings>('settings','PUT',{...s,languageVoices});
+        const saved=await api<PublicSettings>('settings','PUT',{...s,languageVoices,llmHeaders});
         failedSnapshot.current='';
-        // Keep edits made during the request; clear only the credentials just saved.
-        const metadata={hasLlmKey:saved.hasLlmKey,hasTtsKey:saved.hasTtsKey,hasLlmHeaders:saved.hasLlmHeaders,envFields:saved.envFields,overriddenFields:saved.overriddenFields};
-        savedSnapshot.current=JSON.stringify({s:{...s,...metadata,llmKey:'',ttsKey:'',llmHeaders:''},voiceRows});
-        setS(current=>({...current,...metadata,llmKey:current.llmKey===s.llmKey?'':current.llmKey,ttsKey:current.ttsKey===s.ttsKey?'':current.ttsKey,llmHeaders:current.llmHeaders===s.llmHeaders?'':current.llmHeaders}));
-        if(s.llmHeaders) setHeaderInput(current=>current===s.llmHeaders?'':current);
+        // Keep concurrent edits; replace only values that were just saved.
+        const metadata={hasLlmKey:saved.hasLlmKey,hasTtsKey:saved.hasTtsKey,llmHeaders:saved.llmHeaders,envFields:saved.envFields,overriddenFields:saved.overriddenFields};
+        const savedRows=rows.map(row=>({...row,value:saved.llmHeaders[row.name.trim().toLowerCase()]}));
+        savedSnapshot.current=JSON.stringify({s:{...s,...metadata,llmKey:'',ttsKey:''},voiceRows,filledHeaders:savedRows});
+        setS(current=>({...current,...metadata,llmKey:current.llmKey===s.llmKey?'':current.llmKey,ttsKey:current.ttsKey===s.ttsKey?'':current.ttsKey}));
+        setHeaderRows(current=>current.map(row=>{
+          const submitted=rows.find(item=>item.id===row.id);
+          return submitted&&submitted.name===row.name&&submitted.value===row.value ? {...row,value:saved.llmHeaders[row.name.trim().toLowerCase()]} : row;
+        }));
         setShowSaved(true);
         onSaved.current(saved);
       } catch(e) {
@@ -317,18 +334,20 @@ function SettingsForm({initial,onSave}:{initial:PublicSettings;onSave:(s:PublicS
       } finally {setPending(false);}
     },700);
     return()=>clearTimeout(timer);
-  },[s,voiceRows,snapshot,dirty,pending,retry]);
+  },[s,voiceRows,headerRows,snapshot,dirty,pending,editingHeader,retry]);
   return <form ref={form} className="settings-form" onSubmit={e=>e.preventDefault()}><section className="settings-section"><h2>Appearance</h2><label>Color mode<select value={s.theme} onChange={e=>field('theme',e.target.value)}><option value="light">Light</option><option value="dark">Dark</option><option value="auto">Automatic (system)</option></select></label></section><div className="settings-grid"><section className="settings-section"><h2>Text preparation</h2><label>LLM base URL<input type="url" required value={s.llmUrl} onChange={e=>field('llmUrl',e.target.value)}/></label><label>Model<input value={s.llmModel} onChange={e=>field('llmModel',e.target.value)} placeholder="Your provider's model ID"/></label><label>API key<input type="password" autoComplete="new-password" value={s.llmKey} onChange={e=>field('llmKey',e.target.value)} placeholder={s.hasLlmKey?'*****':''}/></label>
       <details className="settings-llm-headers">
-        <summary>Custom LLM headers{s.hasLlmHeaders?' · Configured':''}</summary>
-        <label>Replace headers (JSON)
-          <textarea rows={3} spellCheck={false} autoComplete="off" maxLength={16000} value={headerInput} onChange={e=>{setHeaderInput(e.target.value);setHeaderError('');}} placeholder={'{"X-Client":"redread"}'}/>
-          <small>Saved values are hidden. Enter <code>{'{}'}</code> to clear all headers. Use <code>{'{{session_id}}'}</code> for an automatic session ID.</small>
-        </label>
+        <summary>Custom LLM headers{Object.keys(s.llmHeaders).length>0?` · ${Object.keys(s.llmHeaders).length}`:''}</summary>
+        <p className="muted">Headers save when you leave the fields. Use <code>{'{{session_id}}'}</code> for an automatic session ID.</p>
+        {headerRows.map(({id,name,value},index)=><div key={id} className="llm-header-row" onFocus={e=>{if(e.target instanceof HTMLInputElement)setEditingHeader(true);}} onBlur={e=>{if(e.target instanceof HTMLInputElement)setEditingHeader(false);}}>
+          <label>Name<input aria-label={`Header ${index+1} name`} spellCheck={false} autoComplete="off" maxLength={80} placeholder="X-Client" readOnly={value===null} value={name} onChange={e=>{const text=e.target.value;changeHeaders(rows=>rows.map(row=>row.id===id?{...row,name:text}:row));}}/></label>
+          <label>Value<input aria-label={`Header ${index+1} value`} spellCheck={false} autoComplete="off" maxLength={2048} placeholder={value===null?'•••••• (saved)':'Header value'} value={value??''} onChange={e=>{const text=e.target.value;changeHeaders(rows=>rows.map(row=>row.id===id?{...row,value:text}:row));}}/></label>
+          <button type="button" className="icon-button danger" aria-label={`Remove header ${index+1}`} onClick={()=>changeHeaders(rows=>rows.filter(row=>row.id!==id))}><Trash2 size={17}/></button>
+        </div>)}
         {headerError&&<p className="form-error" role="alert">{headerError}</p>}
-        <button type="button" className="button secondary" disabled={pending||!headerInput.trim()||headerInput===s.llmHeaders} onClick={saveHeaders}>Save headers</button>
+        <button type="button" className="button secondary" disabled={headerRows.length>=16} onClick={()=>{const id=nextHeaderId.current++;changeHeaders(rows=>[...rows,{id,name:'',value:''}]);}}><Plus size={16}/>Add header</button>
       </details>
-      <ApiTestButton key={JSON.stringify([s.llmUrl,s.llmModel,s.hasLlmKey,!!s.llmKey,s.hasLlmHeaders,!!s.llmHeaders])} provider="llm" disabled={dirty||pending||!!headerInput.trim()}/>
+      <ApiTestButton key={JSON.stringify([s.llmUrl,s.llmModel,s.hasLlmKey,!!s.llmKey,headerRevision])} provider="llm" disabled={dirty||pending}/>
     </section><section className="settings-section"><h2>Speech output</h2><label>TTS provider<select value={s.ttsProvider} onChange={e=>field('ttsProvider',e.target.value)}><option value="openai">OpenAI-compatible</option><option value="fish">Fish Audio</option></select></label><label>{s.ttsProvider==='fish'?'Fish Audio TTS URL':'TTS base URL'}<input type="url" required value={s.ttsUrl} onChange={e=>field('ttsUrl',e.target.value)}/></label><div className="field-pair"><label>Model<input value={s.ttsModel} onChange={e=>field('ttsModel',e.target.value)} placeholder="TTS model ID"/></label><label>{s.ttsProvider==='fish'?'Default voice (optional reference ID)':'Default voice'}<div className="voice-field"><input required={s.ttsProvider!=='fish'} value={s.voice} onChange={e=>field('voice',e.target.value)} placeholder={s.ttsProvider==='fish'?'Default voice':'Voice ID'}/><VoiceSampleButton key={`${sampleRevision}:${s.voice}`} voice={s.voice} name="Default voice" disabled={samplesDisabled} onError={setError}/></div></label></div><label>API key<input type="password" autoComplete="new-password" value={s.ttsKey} onChange={e=>field('ttsKey',e.target.value)} placeholder={s.hasTtsKey?'*****':''}/></label>{s.ttsProvider==='fish'&&<><label>Temperature (0–1)<input type="number" required min={0} max={1} step="any" value={Number.isFinite(s.fishTemperature)?s.fishTemperature:''} onChange={e=>field('fishTemperature',e.target.value===''?NaN:Number(e.target.value))}/><small>Lower values make speech more consistent. Recommended: 0.4.</small></label><label className="checkbox-row"><input type="checkbox" checked={s.fishNormalize} onChange={e=>field('fishNormalize',e.target.checked)}/><span>Normalize text again in Fish Audio<small>Leave off: redread already prepares numbers and text for speech.</small></span></label></>}
       <ApiTestButton key={JSON.stringify([sampleRevision,s.voice,s.hasTtsKey,!!s.ttsKey])} provider="tts" disabled={dirty||pending}/>
     </section></div><CustomVoices rows={s.customVoices||[]} onChange={customVoices=>setS(prev=>({...prev,customVoices}))} disabled={false} sampleRevision={sampleRevision} samplesDisabled={samplesDisabled} onSampleError={setError}/><LanguageVoices rows={voiceRows} onChange={setVoiceRows} fish={s.ttsProvider==='fish'} disabled={false} sampleRevision={sampleRevision} samplesDisabled={samplesDisabled} onSampleError={setError}/><section className="settings-section"><h2>Concurrent processing</h2><div className="field-pair"><label>Concurrent articles<input type="number" required min={1} max={8} step={1} value={s.articleConcurrency} onChange={e=>field('articleConcurrency',Number(e.target.value))}/></label><label>Concurrent LLM calls<input type="number" required min={1} max={32} step={1} value={s.llmConcurrency} onChange={e=>field('llmConcurrency',Number(e.target.value))}/></label><label>Concurrent TTS calls<input type="number" required min={1} max={32} step={1} value={s.ttsConcurrency} onChange={e=>field('ttsConcurrency',Number(e.target.value))}/></label><label>LLM section length (characters)<input type="number" required min={1000} max={12000} step={1} value={s.llmChunkChars} onChange={e=>field('llmChunkChars',Number(e.target.value))}/></label></div></section><section className="settings-section"><label>System prompt<textarea rows={6} required value={s.prompt} onChange={e=>field('prompt',e.target.value)}/></label></section><section className="settings-section"><h2>Your podcast</h2><div className="field-pair"><label>Feed title<input required value={s.feedTitle} onChange={e=>field('feedTitle',e.target.value)}/></label><label>Accessible app URL<input type="url" value={s.publicUrl} onChange={e=>field('publicUrl',e.target.value)} placeholder="Automatic / server configuration"/></label></div></section><div className="settings-actions"><span className="muted" role="status" style={{minHeight:22}}>{pending?<><LoaderCircle size={14} className="spin"/> Saving…</>:showSaved&&!dirty&&!error?<><Check size={14}/> Saved</>:null}</span></div>{error&&<p className="form-error" role="alert">{error}</p>}{error&&<div className="settings-actions"><button type="button" className="button secondary" onClick={()=>{failedSnapshot.current='';setRetry(value=>value+1);}}>Try again</button></div>}</form>;
