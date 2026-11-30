@@ -10,19 +10,25 @@ Turns articles into audio. An LLM prepares a listening version, a TTS provider s
 ## Quick start
 
 ```sh
-git clone https://github.com/BigFabe/redread.git && cd redread
-cp .env.example .env   # add LLM/TTS keys here or later in the web app
+git clone https://github.com/BigFabe/redread.git
+cd redread
 docker compose up -d
 ```
 
-Open http://127.0.0.1:3210. The podcast feed is at `/feed.xml`.
-
-- `--build` builds from source instead of pulling `ghcr.io/bigfabe/redread`.
-- `REDREAD_BIND` and `REDREAD_PORT` change the published address (default `127.0.0.1:3210`).
-- Put machine-specific settings (networks, labels) in an untracked `compose.override.yaml`.
+Open http://127.0.0.1:3210 and enter your LLM and TTS providers under **Settings**. Alternatively, copy `.env.example` to `.env` and fill it in.
 
 ## Clients
 
-- **Browser extension:** [apps/extension](apps/extension/README.md)
+- **Podcast apps:** subscribe to `http://<your-server>:3210/feed.xml`
 - **Android:** APK in [releases](https://github.com/BigFabe/redread/releases), see [apps/android](apps/android/README.md)
-- **Podcast apps:** subscribe to `<your address>/feed.xml`
+- **Browser extension:** see [apps/extension](apps/extension/README.md)
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="40%"><img src="docs/screenshots/library.png" alt="Library with player"></td>
+    <td width="40%"><img src="docs/screenshots/article.png" alt="Article view"></td>
+    <td width="20%"><img src="docs/screenshots/mobile.png" alt="Article view on mobile"></td>
+  </tr>
+</table>
