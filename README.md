@@ -86,7 +86,7 @@ Configure these persistently in Settings without a restart, or use `.env` as the
 
 Article and API limits are applied when scheduling more work without cancelling calls already in progress. Models, prompt, voice, and chunk length are captured when an article starts. Text and audio are assembled in their original order despite different response times. Identical chunks share in-flight calls. After an error, no additional chunks are started; already scheduled calls are allowed to finish and successful results are saved. Only then is the article released for retrying or deletion. Continue to run only **one worker process**. Values that are too high can trigger provider limits; reduce concurrency after HTTP 429 responses. Short articles and listening versions are also split according to LLM or TTS concurrency, preferably at sentence boundaries and, if needed, at word boundaries. LLM chunks stay below `LLM_CHUNK_CHARS`, while audio chunks stay below 3,000 characters. Unsplittable single words and identical chunks can result in fewer calls. Both limits remain global across all articles. Changing concurrency can produce different chunks and new model calls on retries.
 
-For other working directories, `REDREAD_ENV_FILE` can specify an absolute path. An empty value disables automatic loading. Compose passes `.env` to both containers; recreate the containers after changes.
+For other working directories, `REDREAD_ENV_FILE` can specify an absolute path. An empty value disables automatic loading. Compose passes `.env` to the container; recreate the container after changes.
 
 ## Monorepo
 
@@ -144,9 +144,9 @@ systemd-run --user --unit=redread-worker --collect \
 PUBLIC_URL=https://your-tailnet-host.example docker compose up --build -d
 ```
 
-Prebuilt images (linux/amd64) are published to the GitHub Container Registry by `.github/workflows/docker.yml`: `ghcr.io/bigfabe/redread:edge` tracks `main`; release tags `vX.Y.Z` produce `X.Y.Z`, `X.Y` and `latest`. To use them instead of building locally, replace `build: .` and `image: redread:local` in `compose.yaml` with `image: ghcr.io/bigfabe/redread:latest` for both services and run `docker compose pull && docker compose up -d`.
+Prebuilt images (linux/amd64) are published to the GitHub Container Registry by `.github/workflows/docker.yml`: `ghcr.io/bigfabe/redread:edge` tracks `main`; release tags `vX.Y.Z` produce `X.Y.Z`, `X.Y` and `latest`. To use them instead of building locally, replace `build: .` and `image: redread:local` in `compose.yaml` with `image: ghcr.io/bigfabe/redread:latest` and run `docker compose pull && docker compose up -d`.
 
-The web app and worker share the `redread-data` volume. The web port is published only on `127.0.0.1:3210`. A reverse proxy or Tailscale Serve must point to this port separately. `PUBLIC_URL`, or the app URL in Settings, determines the URLs in the RSS feed. The setting saved in the UI takes precedence.
+A single container runs both the web app and the worker (`scripts/container.mjs` starts both, forwards stop signals, and exits when either process stops so the restart policy restarts both). Data lives in the `redread-data` volume. The web port is published only on `127.0.0.1:3210`. A reverse proxy or Tailscale Serve must point to this port separately. `PUBLIC_URL`, or the app URL in Settings, determines the URLs in the RSS feed. The setting saved in the UI takes precedence.
 
 The Dockerfile and Compose configuration are included. Container operation has not been tested on this laptop: the local `docker` CLI is Podman and no Compose provider is installed. The running prototype uses Node/systemd.
 
@@ -154,7 +154,7 @@ The Dockerfile and Compose configuration are included. Container operation has n
 
 - `data/redread.sqlite`: articles, statuses, and settings.
 - `data/articles/<uuid>/original.txt`, `script.txt`, `episode.mp3`, and cached chunks.
-- Backup: stop both processes and back up the entire data directory. With Docker, back up the volume.
+- Backup: stop both processes and back up the entire data directory. With Docker, stop the container and back up the volume.
 - API keys are never returned in API responses. They are stored **unencrypted**, either in `.env` or, when configured through the UI, in SQLite until settings are reset. SQLite journals and backups can contain previous values. `.env`, the data directory, and the database use restrictive file permissions.
 - Without authentication, anyone with network access can operate the app, delete data, and trigger model calls. Use it only within a trusted Tailnet.
 - Public URL imports block private and special IP addresses, including after DNS resolution and redirects. Model endpoints may intentionally use internal addresses for local models.

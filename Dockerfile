@@ -18,4 +18,5 @@ RUN mkdir /data && chown node:node /data
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 DATA_DIR=/data
 USER node
 EXPOSE 3210
-CMD ["node", "node_modules/next/dist/bin/next", "start", "apps/web", "--hostname", "0.0.0.0", "--port", "3210"]
+# Web app and worker share one container; the supervisor forwards signals to both.
+CMD ["node", "scripts/container.mjs"]

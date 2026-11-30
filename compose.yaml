@@ -1,5 +1,5 @@
 services:
-  web:
+  redread:
     build: .
     image: redread:local
     container_name: redread
@@ -11,14 +11,8 @@ services:
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:3210}
     volumes:
       - redread-data:/data
-    restart: unless-stopped
-  worker:
-    image: redread:local
-    build: .
-    command: ["npm", "run", "worker"]
-    env_file: .env
-    volumes:
-      - redread-data:/data
+    # The worker finishes running articles on shutdown; unfinished jobs resume after restart.
+    stop_grace_period: 30s
     restart: unless-stopped
 volumes:
   redread-data:
