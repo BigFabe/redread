@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { createReadStream, existsSync, statSync, openSync, fstatSync, closeSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { addArticle, listArticles, getArticle, publicSettings, settings, saveSettings, resetSettings, queueArticle, cancelArticle, patchArticle, deleteArticle } from '@redread/core/db';
-import { busy } from '@redread/core/types';
+import { busy, readerTextSizes } from '@redread/core/types';
 import { reprocessArticle, listAudioVersions, audioAsset, serverId, getPlayback, savePlayback } from '@redread/core/db';
 import { languageVoices } from '@redread/core/language';
 import { customVoices } from '@redread/core/voices';
@@ -10,6 +10,7 @@ import { createVoiceSample, listVoiceSamples, voiceSampleFile } from '@redread/c
 import { prepareText, speech } from '@redread/core/pipeline';
 import { normalizeLlmHeaders, parseLlmHeaders } from '@redread/core/llm-headers';
 import { extractArticle } from '@redread/core/extract';
+import { readAlong } from '@redread/core/read-along';
 import { extensionOrigin, extensionImport } from '@redread/core/extension-access';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -17,6 +18,7 @@ const json = (data: unknown, status = 200) => Response.json(data, {status,header
 const httpUrl = z.string().url().refine(s => { try { const u = new URL(s); return ['http:','https:'].includes(u.protocol) && !u.username && !u.password; } catch { return false; } }, 'An HTTP(S) URL without credentials is required.');
 const settingsSchema = z.object({
   theme: z.enum(['light','dark','auto']).optional(),
+  readerTextSize: z.enum(readerTextSizes).optional(),
   ttsProvider: z.enum(['openai','fish']).default('openai'),
   llmUrl: httpUrl, ttsUrl: httpUrl, llmModel: z.string().trim().max(200), ttsModel: z.string().trim().max(200),
   llmKey: z.string().max(2000).optional(), ttsKey: z.string().max(2000).optional(),
@@ -89,6 +91,12 @@ async function handleRequest(req: Request, context: Context) {
       }
     }
     if (resource === 'settings' && req.method === 'GET') return json(publicSettings());
+    // Reading preferences change from the reader itself, without resubmitting every setting.
+    if (resource === 'settings' && path.length === 1 && req.method === 'PATCH') {
+      const input = z.object({readerTextSize:z.enum(readerTextSizes)}).strict().parse(await req.json());
+      saveSettings({...settings(),...input});
+      return json(publicSettings());
+    }
     if (resource === 'settings' && req.method === 'DELETE') { resetSettings(); return json(publicSettings()); }
     if (resource === 'settings' && req.method === 'PUT') {
       const input = settingsSchema.parse(await req.json()); const current = settings();
@@ -116,6 +124,11 @@ async function handleRequest(req: Request, context: Context) {
     const article = getArticle(id);
     if (!article) return json({error:'Article not found.'},404);
     if (action === 'versions' && req.method === 'GET') return json(listAudioVersions(id));
+    if (action === 'read-along' && path.length === 3 && req.method === 'GET') {
+      const audioId = z.string().uuid().parse(new URL(req.url).searchParams.get('version'));
+      const timing = await readAlong(id,audioId);
+      return timing ? Response.json(timing,{headers:{'Cache-Control':'private, max-age=31536000, immutable'}}) : json({error:'No read-along text is available for this audio.'},404);
+    }
     if (action === 'playback' && path.length === 3 && (req.method === 'GET' || req.method === 'PUT')) {
       const audioId = z.string().uuid().parse(new URL(req.url).searchParams.get('version'));
       if (!audioAsset(id,audioId)) return json({error:'Audio is not available.'},404);

@@ -10,6 +10,7 @@ import { createLimiter, mapConcurrent } from './concurrency';
 import { languagePrompt, parseDetectedLanguage, voiceForLanguage } from './language';
 import { normalizeArticleText } from './text';
 import { chapterPrompt, chapterSections, chapterMetadata } from './chapters';
+import { buildReadAlong, detectSilences, speechSections, type SpeechSection } from './alignment';
 import { sessionPlaceholder } from './llm-headers';
 const exec = promisify(execFile);
 const noSpokenContent = '[[NO_SPOKEN_CONTENT]]';
@@ -53,6 +54,18 @@ export function splitSpeech(text: string, concurrency: number): string[] {
   // Preserve the provider's maximum chunk size, then supply enough work even
   // when the whole script is under 3000 characters.
   return splitText(text, 3000, concurrency);
+}
+/** TTS inputs in episode order. Shared with read-along reconstruction for older episodes. */
+export function speechParts(sections: SpeechSection[], concurrency: number) {
+  const hasChapters = sections.some(section => section.title !== undefined);
+  return sections.flatMap((section, sectionIndex) => splitSpeech(section.text, Math.ceil(concurrency / sections.length)).map((text, index) => ({
+    text, section: sectionIndex, chapter: hasChapters && index === 0 ? section.title ?? '' : undefined,
+  })));
+}
+type SpeechRecipe = Pick<Settings, 'ttsProvider' | 'ttsUrl' | 'ttsModel' | 'voice'> & Partial<Pick<Settings, 'fishNormalize' | 'fishTemperature'>>;
+/** Cache key of one TTS chunk; also identifies chunk files listed in concat.txt. */
+export function audioChunkHash(s: SpeechRecipe, text: string) {
+  return createHash('sha256').update(JSON.stringify([s.ttsProvider,s.ttsUrl,s.ttsModel,s.voice,text,...(s.ttsProvider === 'fish' ? [s.fishNormalize,s.fishTemperature] : [])])).digest('hex');
 }
 async function provider(url: string, path: string, key: string, body: object, headers: Record<string,string> = {}, signal?: AbortSignal) {
   const response = await fetch(path ? `${url.replace(/\/$/, '')}/${path}` : url, {
@@ -99,7 +112,7 @@ export async function detectLanguage(s: Settings, original: string, signal?: Abo
   const sample=text.length<=6000?text:[text.slice(0,2000),text.slice(Math.floor(text.length/2)-1000,Math.floor(text.length/2)+1000),text.slice(-2000)].join('\n\n[...]\n\n');
   return parseDetectedLanguage(await llmSlot(()=>prepareText({...s,prompt:languagePrompt},sample,signal,sessionId),signal));
 }
-async function audioDuration(file: string, signal?: AbortSignal) {
+export async function audioDuration(file: string, signal?: AbortSignal) {
   const {stdout} = await exec('ffprobe', ['-v','error','-show_entries','format=duration','-of','default=noprint_wrappers=1:nokey=1',file], {timeout:30000, signal});
   const duration = Number(stdout.trim());
   if (!Number.isFinite(duration) || duration <= 0) throw new Error('The generated audio has no valid duration.');
@@ -155,23 +168,16 @@ export async function processArticle(article: Article, signal?: AbortSignal) {
     update({script});
   }
   update({status: 'speaking'});
-  const sections = chapterSections(script);
-  const hasChapters = sections.some(section => section.title !== undefined);
-  const concurrency = settings().ttsConcurrency;
-  const parts = sections.flatMap(section => {
-    // Read the heading, never its navigation prefix.
-    const text = section.text.replace(/^#{1,6}[\t ]+(.+?)(?:[\t ]+#+)?[\t ]*\r?$/gm, '$1');
-    return splitSpeech(text, Math.ceil(concurrency / sections.length)).map((text, index) => ({
-      text, chapter: hasChapters && index === 0 ? section.title || article.title : undefined,
-    }));
-  });
+  // Headings are read without their navigation prefix.
+  const sections = speechSections(script);
+  const parts = speechParts(sections, settings().ttsConcurrency);
   if (!parts.length) throw new Error('The listening version contains no text to speak.');
   const pendingAudio = new Map<string, Promise<{filename: string; duration: number}>>();
   let completedAudio = 0;
   update({progress: `Audio · 0 of ${parts.length} sections complete`});
   const files = await mapConcurrent(parts, 32, async part => {
     signal?.throwIfAborted();
-    const hash = createHash('sha256').update(JSON.stringify([s.ttsProvider,s.ttsUrl,s.ttsModel,s.voice,part.text,...(s.ttsProvider === 'fish' ? [s.fishNormalize,s.fishTemperature] : [])])).digest('hex');
+    const hash = audioChunkHash(s, part.text);
     let job = pendingAudio.get(hash);
     if (!job) {
       job = (async () => {
@@ -185,7 +191,8 @@ export async function processArticle(article: Article, signal?: AbortSignal) {
             writeFileSync(file+'.tmp', bytes, {mode: 0o600}); renameSync(file+'.tmp', file);
           }, signal);
         }
-        return {filename, duration: hasChapters ? await audioDuration(file, signal) : 0};
+        // Chunk durations anchor chapters and read-along timing.
+        return {filename, duration: await audioDuration(file, signal)};
       })();
       pendingAudio.set(hash, job);
     }
@@ -198,7 +205,7 @@ export async function processArticle(article: Article, signal?: AbortSignal) {
   const chapters: AudioChapter[] = [];
   let elapsed = 0;
   files.forEach((file, index) => {
-    if (parts[index].chapter) chapters.push({title: parts[index].chapter!, startTime: elapsed});
+    if (parts[index].chapter !== undefined) chapters.push({title: parts[index].chapter || article.title, startTime: elapsed});
     elapsed += file.duration;
   });
   const metadata: string[] = [];
@@ -208,7 +215,21 @@ export async function processArticle(article: Article, signal?: AbortSignal) {
   }
   await exec('ffmpeg', ['-y','-v','error','-f','concat','-safe','1','-i',join(dir,'concat.txt'),...metadata,'-codec:a','libmp3lame','-b:a','128k',join(dir,'episode.tmp.mp3')], {timeout: 300000, signal});
   const duration = await audioDuration(join(dir,'episode.tmp.mp3'), signal);
+  const audioId = randomUUID();
+  update({progress: 'Preparing read-along text'});
+  try {
+    const readAlong = buildReadAlong({
+      audioId, sections, language, duration, silences: await detectSilences(join(dir,'episode.tmp.mp3'), signal),
+      chunks: parts.map((part, index) => ({section: part.section, text: part.text, duration: files[index].duration})),
+    });
+    writeFileSync(join(dir,'read-along.tmp.json'), JSON.stringify(readAlong), {mode: 0o600});
+    renameSync(join(dir,'read-along.tmp.json'), join(dir,'read-along.json'));
+  } catch (error) {
+    // Read-along is optional; the web app reconstructs it on demand.
+    signal?.throwIfAborted();
+    console.error('Read-along timing failed:', article.id, error instanceof Error ? error.message : error);
+  }
   signal?.throwIfAborted();
   renameSync(join(dir,'episode.tmp.mp3'), join(dir,'episode.mp3'));
-  update({status:'ready',audioId:randomUUID(),progress:'In the podcast feed',error:'',publishedAt:new Date().toISOString(), duration, audioBytes: statSync(join(dir,'episode.mp3')).size, recipe:JSON.stringify({...recipe,chapters})});
+  update({status:'ready',audioId,progress:'In the podcast feed',error:'',publishedAt:new Date().toISOString(), duration, audioBytes: statSync(join(dir,'episode.mp3')).size, recipe:JSON.stringify({...recipe,chapters})});
 }

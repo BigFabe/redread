@@ -1,8 +1,10 @@
 'use client';
 import { useState, useEffect, useRef, useCallback, type FormEvent, type ReactNode } from 'react';
-import { AudioLines, Library, Settings2, Upload, Plus, Search, ArrowUpRight, Link as LinkIcon, FileText, X, Check, Clock3, Play, Pause, RotateCcw, Download, Trash2, LoaderCircle, AlertCircle, Pencil, History, Square } from 'lucide-react';
+import { AudioLines, Library, Settings2, Upload, Plus, Search, ArrowUpRight, Link as LinkIcon, FileText, X, Check, Clock3, Play, Pause, RotateCcw, Download, Trash2, LoaderCircle, AlertCircle, Pencil, History, Square, BookOpenText } from 'lucide-react';
 import AudioPlayer from './audio-player';
 import ReaderText from './reader-text';
+import ReadAlongView from './read-along';
+import Markdown from './markdown';
 import { startPlaybackSync } from './playback-sync';
 import VoiceSampleButton from './voice-sample-button';
 import { listeningLength } from '@redread/core/duration';
@@ -10,12 +12,11 @@ import { readArticleFile } from './file-import';
 import CustomVoices, {VoiceSelect} from './custom-voices';
 import type {CustomVoice} from '@redread/core/voices';
 import LanguageVoices, { voiceRowsToSettings } from './language-voices';
-import { normalizeArticleText } from '@redread/core/text';
 import { normalizeLlmHeaders } from '@redread/core/llm-headers';
-import { type Article, type AudioVersion, type PlayableArticle, type ReprocessMode, type PublicSettings, type Status, busy } from '@redread/core/types';
+import { type Article, type AudioVersion, type PlayableArticle, type ReprocessMode, type PublicSettings, type ReaderTextSize, type Status, busy } from '@redread/core/types';
 
 type CardArticle = Omit<Article,'original'|'script'|'recipe'> & {excerpt:string;wordCount:number;hasScript:boolean};
-type View = 'library'|'settings';
+type View = 'library'|'settings'|'reader';
 const statusLabels: Record<Status,string> = {draft:'Draft',queued:'Queued',preparing:'Preparing text',speaking:'Creating audio',cancelling:'Stopping processing',cancelled:'Cancelled',ready:'Ready to listen',failed:'Failed'};
 async function api<T>(path:string, method='GET', body?:unknown):Promise<T> {
   const response=await fetch(`/api/${path}`, {method,headers:method==='GET'?{}:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
@@ -24,10 +25,10 @@ async function api<T>(path:string, method='GET', body?:unknown):Promise<T> {
 const length=(a:CardArticle|Article,rate=1)=>listeningLength(a.duration || ('wordCount' in a?a.wordCount:a.original.split(/\s+/).length)/150*60,rate);
 const date=(s:string)=>new Date(s).toLocaleDateString('en-US',{day:'numeric',month:'short'});
 function Wave() {return <div className="wave" aria-hidden="true">{[12,24,38,20,48,66,36,76,54,88,42,68,94,58,32,72,50,84,40,64,28,48,20,34,14].map((height,i)=><i key={i} style={{height:`${height}%`}}/>)}</div>;}
-function Modal({title,children,onClose,wide=false}:{title:string;children:ReactNode;onClose:()=>void;wide?:boolean}) {
+function Modal({title,children,onClose,wide=false,head,className=''}:{title:string;children:ReactNode;onClose:()=>void;wide?:boolean;head?:ReactNode;className?:string}) {
   const ref=useRef<HTMLDialogElement>(null);
   useEffect(()=>{ref.current?.showModal();const previous=document.body.style.overflow;document.body.style.overflow='hidden';return()=>{document.body.style.overflow=previous;};},[]);
-  return <dialog ref={ref} aria-label={title} className={wide?'modal modal-wide':'modal'} onCancel={e=>{e.preventDefault();onClose();}} onClick={e=>{if(e.target===ref.current)onClose();}}><div className="modal-head"><h2>{title}</h2><button className="icon-button" aria-label="Close" onClick={onClose}><X size={21}/></button></div>{children}</dialog>;
+  return <dialog ref={ref} aria-label={title} className={`${wide?'modal modal-wide':'modal'} ${className}`.trim()} onCancel={e=>{e.preventDefault();onClose();}} onClick={e=>{if(e.target===ref.current)onClose();}}><div className="modal-head">{head??<h2>{title}</h2>}<button className="icon-button" aria-label="Close" onClick={onClose}><X size={21}/></button></div>{children}</dialog>;
 }
 export default function Home() {
   const [view,setView]=useState<View>('library'); const [articles,setArticles]=useState<CardArticle[]>([]);
@@ -39,7 +40,7 @@ export default function Home() {
   const [fileDragging,setFileDragging]=useState(false);
   const fileDragDepth=useRef(0);
   const [selected,setSelected]=useState<Article|null>(null); const [playing,setPlaying]=useState<PlayableArticle|null>(null);
-  const playerAudio=useRef<HTMLAudioElement>(null); const playerPlay=useRef<(()=>void)|null>(null); const [playerPaused,setPlayerPaused]=useState(true);
+  const playerAudio=useRef<HTMLAudioElement>(null); const playerPlay=useRef<(()=>void)|null>(null); const playerSeek=useRef<((time:number)=>void)|null>(null); const [playerPaused,setPlayerPaused]=useState(true);
   const [playbackRate,setPlaybackRate]=useState(1);
   const [playPending,setPlayPending]=useState<string|null>(null);
   const [stopPending,setStopPending]=useState<string[]>([]);
@@ -62,6 +63,18 @@ export default function Home() {
     preference.addEventListener('change',apply);
     return()=>preference.removeEventListener('change',apply);
   },[theme]);
+  const readerTextSize=settings?.readerTextSize||'medium';
+  useEffect(()=>{document.documentElement.dataset.readerSize=readerTextSize;},[readerTextSize]);
+  const reading=view==='reader'&&!!playing;
+  // The reader follows the player; without playback there is nothing to follow.
+  useEffect(()=>{if(view==='reader'&&!playing)setView('library');},[view,playing]);
+  const previousView=useRef(view);
+  useEffect(()=>{if(previousView.current==='reader'&&view!=='reader')window.scrollTo(0,0);previousView.current=view;},[view]);
+  async function changeTextSize(size:ReaderTextSize) {
+    setSettings(current=>current&&{...current,readerTextSize:size});
+    try {setSettings(await api<PublicSettings>('settings','PATCH',{readerTextSize:size}));}
+    catch(e){setNotice((e as Error).message);}
+  }
   const configured=!!settings?.llmModel && !!settings?.ttsModel;
   const filtered=articles.filter(a=>(filter==='all'||(filter==='ready'?a.status==='ready':filter==='active'?busy(a.status):a.status==='draft'||a.status==='failed'||a.status==='cancelled')) && `${a.title} ${a.source} ${a.excerpt}`.toLowerCase().includes(search.toLowerCase()));
   async function openArticle(id:string) {try{setSelected(await api<Article>(`articles/${id}`));}catch(e){setNotice((e as Error).message);}}
@@ -101,11 +114,12 @@ export default function Home() {
     catch(e) { setNotice((e as Error).message); }
     finally { setPlayPending(null); }
   }
-  return <div className="app-shell">
+  return <div className={reading?'app-shell is-reading':'app-shell'}>
     <aside className="sidebar">
       <a href="/" className="brand" aria-label="redread home" onClick={e=>{if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();setView('library');}}><img className="brand-mark" src="/logo.png" alt="" width={36} height={39}/>redread<span className="brand-dot">.</span></a>
       <nav aria-label="Main navigation">
         <button className={view==='library'?'nav-item active':'nav-item'} onClick={()=>setView('library')}><Library size={19}/>Library<span className="nav-count">{articles.length}</span></button>
+        {playing&&<button className={view==='reader'?'nav-item active':'nav-item'} onClick={()=>setView('reader')}><BookOpenText size={19}/>Read along</button>}
         <button className={view==='settings'?'nav-item active':'nav-item'} onClick={()=>setView('settings')}><Settings2 size={19}/>Settings</button>
       </nav>
     </aside>
@@ -154,12 +168,13 @@ export default function Home() {
             {a.url&&<a className="card-original" title="Open original article" href={a.url} target="_blank" rel="noreferrer" aria-label={`Open original article: ${a.title}`}><ArrowUpRight size={18}/></a>}
           </div></div></article>)}</div>}
         </>}
+        {reading&&<ReadAlongView key={`${playing.id}:${playing.audioId||playing.versionId}`} article={playing} audioRef={playerAudio} seekRef={playerSeek} textSize={readerTextSize} onTextSize={size=>void changeTextSize(size)} onBack={()=>setView('library')} onDetails={()=>void openArticle(playing.id)}/>}
         <div hidden={view!=='settings'}><div className="page-heading"><div><h1>Settings<span>.</span></h1></div></div>{settings?<SettingsForm initial={settings} onSave={setSettings}/>:<p>Loading settings…</p>}</div>
       </main>
     </div>
     {notice&&<div className="toast" role="status">{notice}<button className="icon-button" aria-label="Close notification" onClick={()=>setNotice('')}><X size={16}/></button></div>}
-    {selected&&<ArticleModal initial={selected} playbackRate={playbackRate} voices={settings?.customVoices||[]} configured={configured} onReprocess={()=>{if(playing?.id===selected.id&&!playing.versionId)setPlaying(null);}} onClose={()=>setSelected(null)} onChange={()=>void refresh()} onPlay={a=>{if(playing?.id===a.id&&playing.versionId===a.versionId&&playing.publishedAt===a.publishedAt&&playerAudio.current)playerPlay.current?.();else setPlaying(a);setSelected(null);}} onSettings={()=>{setSelected(null);setView('settings');}}/>}
-    {playing&&<AudioPlayer key={`${playing.id}:${playing.audioId||playing.versionId||playing.publishedAt}`} article={playing} rate={playbackRate} onRateChange={setPlaybackRate} audioRef={playerAudio} playRef={playerPlay} onPausedChange={setPlayerPaused} onClose={()=>setPlaying(null)} onOpen={()=>void openArticle(playing.id)}/>}
+    {selected&&<ArticleModal initial={selected} playbackRate={playbackRate} voices={settings?.customVoices||[]} configured={configured} onReprocess={()=>{if(playing?.id===selected.id&&!playing.versionId)setPlaying(null);}} onClose={()=>setSelected(null)} onChange={()=>void refresh()} onPlay={a=>{if(playing?.id===a.id&&playing.versionId===a.versionId&&playing.publishedAt===a.publishedAt&&playerAudio.current)playerPlay.current?.();else setPlaying(a);setSelected(null);setView('reader');}} onSettings={()=>{setSelected(null);setView('settings');}}/>}
+    {playing&&<AudioPlayer key={`${playing.id}:${playing.audioId||playing.versionId||playing.publishedAt}`} article={playing} rate={playbackRate} onRateChange={setPlaybackRate} audioRef={playerAudio} playRef={playerPlay} seekRef={playerSeek} onPausedChange={setPlayerPaused} reading={reading} onClose={()=>setPlaying(null)} onOpen={()=>setView('reader')} onRead={()=>setView(reading?'library':'reader')}/>}
   </div>;
 }
 function ArticleModal({initial,voices,configured,onClose,onChange,onPlay,onSettings,onReprocess,playbackRate}:{playbackRate:number;voices:CustomVoice[];onReprocess:()=>void;initial:Article;configured:boolean;onClose:()=>void;onChange:()=>void;onPlay:(a:PlayableArticle)=>void;onSettings:()=>void}) {
@@ -183,7 +198,58 @@ function ArticleModal({initial,voices,configured,onClose,onChange,onPlay,onSetti
     }catch(e){setError((e as Error).message);}finally{setPending(false);}
   }
   const editable=!busy(article.status)&&article.status!=='ready';
-  return <><Modal title="In your library" wide onClose={onClose}><div className="article-detail"><div className="detail-meta"><span className={`status-badge inline ${article.status}`}>{statusLabels[article.status]}</span><span>{article.source} · {date(article.createdAt)}</span>{article.language&&<span title="Detected article language">{article.language.toUpperCase()}</span>}{article.url&&<a href={article.url} target="_blank" rel="noreferrer" aria-label="Open original page"><ArrowUpRight size={18}/></a>}</div>{editingTitle?<form className="detail-title" onSubmit={saveTitle} onKeyDown={e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();if(!pending)setEditingTitle(false);}}}><input autoFocus aria-label="Article title" maxLength={500} value={titleDraft} disabled={pending} onChange={e=>setTitleDraft(e.target.value)}/><button className="icon-button" type="submit" aria-label="Save title" title="Save title" disabled={pending||!titleDraft.trim()}><Check size={18}/></button><button className="icon-button" type="button" aria-label="Cancel title edit" title="Cancel" disabled={pending} onClick={()=>setEditingTitle(false)}><X size={18}/></button></form>:<div className="detail-title"><h1>{article.title}</h1><button className="icon-button" aria-label="Edit title" title="Edit title" disabled={pending} onClick={()=>{setTitleDraft(article.title);setEditingTitle(true);}}><Pencil size={18}/></button></div>}<div className="detail-actions">{article.status==='ready'?<><button className="button primary" onClick={()=>onPlay(article)}><Play size={17}/>Listen · {length(article,playbackRate)}</button><a className="button secondary" href={`/api/articles/${article.id}/audio?v=${encodeURIComponent(article.publishedAt)}`} download><Download size={16}/>MP3</a></>:busy(article.status)?<><div className="processing" role="status"><LoaderCircle size={18} className="spin"/>{article.progress}</div><button className="icon-button" aria-label="Stop processing" title={article.status==='cancelling'?'Stopping processing':'Stop processing'} disabled={pending||article.status==='cancelling'} onClick={()=>void action('cancel')}><Square size={16} fill="currentColor"/></button></>:<button className="button primary" disabled={pending} onClick={()=>configured?setGeneration('process'):onSettings()}><AudioLines size={17}/>{configured?['failed','cancelled'].includes(article.status)?'Resume processing':'Create audio':'Connect models'}</button>}{(article.status==='ready'||article.status==='failed'||article.status==='cancelled'||busy(article.status))&&<button className="icon-button" aria-label="Reprocess" title="Create a new version" aria-haspopup="dialog" disabled={pending||busy(article.status)||!configured} onClick={()=>setGeneration('reprocess')}><RotateCcw size={18}/></button>}<button className="icon-button danger" aria-label="Delete article" disabled={busy(article.status)||pending} onClick={()=>void action('delete')}><Trash2 size={18}/></button></div>{article.error&&<div className="form-error" role="alert">{article.error}</div>}{error&&<div className="form-error" role="alert">{error}</div>}{versions.length>0&&<details className="version-history"><summary><History size={16}/>Previous versions <span>{versions.length}</span></summary><ul>{versions.map(version=><li key={version.versionId}><div><strong>{new Date(version.publishedAt).toLocaleString()}</strong><small>{voices.find(v=>v.voice===version.voice)?.name||version.voice||'Default voice'} · {listeningLength(version.duration,playbackRate)}</small></div><button className="icon-button" aria-label={`Listen to version from ${new Date(version.publishedAt).toLocaleString()}`} title="Listen to this version" onClick={()=>onPlay({...article,...version,status:'ready'})}><Play size={17}/></button><a className="icon-button" href={`/api/articles/${article.id}/audio?version=${encodeURIComponent(version.versionId)}`} download aria-label="Download this version" title="Download this version"><Download size={16}/></a></li>)}</ul></details>}<div className="reader-tabs"><button className={tab==='original'?'selected':''} onClick={()=>setTab('original')}><FileText size={16}/>Original text</button><button className={tab==='script'?'selected':''} onClick={()=>setTab('script')}><AudioLines size={16}/>Listening version{article.script&&<Check size={13}/>}</button></div>{tab==='original'?<ReaderText text={normalizeArticleText(article.original)}/>:article.script?<>{editable?<><textarea className="script-editor" aria-label="Edit listening version" value={draft} onChange={e=>setDraft(e.target.value)}/><button className="button secondary" disabled={pending||draft===article.script||!draft.trim()} onClick={()=>void action('save')}>Save listening version</button></>:<ReaderText text={article.script}/>}</>:<div className="empty-state compact"><AudioLines size={28}/><h3>No listening version yet.</h3></div>}</div></Modal>{generation&&<GenerationModal article={article} voices={voices} intent={generation} onClose={()=>setGeneration(null)} onComplete={next=>{setArticle(next);setDraft(next.script);if(generation==='reprocess')onReprocess();setGeneration(null);onChange();}}/>}</>;
+  const ready=article.status==='ready';
+  const words=article.original.trim().split(/\s+/).length;
+  const voiceName=article.voice&&(voices.find(v=>v.voice===article.voice)?.name||article.voice);
+  const head=<div className="detail-head">
+    <span className={`status-badge inline ${article.status}`}>{busy(article.status)?<LoaderCircle size={12} className="spin"/>:ready?<Check size={12}/>:article.status==='failed'?<AlertCircle size={12}/>:<FileText size={12}/>}{statusLabels[article.status]}</span>
+    <span className="detail-source" title={article.source}>{article.source}</span>
+    {article.url&&<a className="icon-button" href={article.url} target="_blank" rel="noreferrer" aria-label="Open original page" title="Open original page"><ArrowUpRight size={18}/></a>}
+  </div>;
+  const title=editingTitle
+    ?<form className="detail-title" onSubmit={saveTitle} onKeyDown={e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();if(!pending)setEditingTitle(false);}}}>
+      <input autoFocus aria-label="Article title" maxLength={500} value={titleDraft} disabled={pending} onChange={e=>setTitleDraft(e.target.value)}/>
+      <button className="icon-button" type="submit" aria-label="Save title" title="Save title" disabled={pending||!titleDraft.trim()}><Check size={18}/></button>
+      <button className="icon-button" type="button" aria-label="Cancel title edit" title="Cancel" disabled={pending} onClick={()=>setEditingTitle(false)}><X size={18}/></button>
+    </form>
+    :<div className="detail-title"><h1>{article.title}</h1><button className="icon-button" aria-label="Edit title" title="Edit title" disabled={pending} onClick={()=>{setTitleDraft(article.title);setEditingTitle(true);}}><Pencil size={17}/></button></div>;
+  const primary=ready
+    ?<button className="button primary" onClick={()=>onPlay(article)}><Play size={17} fill="currentColor"/>Listen &amp; read along</button>
+    :busy(article.status)
+    ?<div className="processing" role="status"><LoaderCircle size={18} className="spin"/>{article.progress}<button className="icon-button" aria-label="Stop processing" title={article.status==='cancelling'?'Stopping processing':'Stop processing'} disabled={pending||article.status==='cancelling'} onClick={()=>void action('cancel')}><Square size={15} fill="currentColor"/></button></div>
+    :<button className="button primary" disabled={pending} onClick={()=>configured?setGeneration('process'):onSettings()}><AudioLines size={17}/>{configured?['failed','cancelled'].includes(article.status)?'Resume processing':'Create audio':'Connect models'}</button>;
+  return <><Modal title={article.title} wide className="article-modal" head={head} onClose={onClose}><div className="article-detail">
+    <header className="detail-header">
+      {title}
+      <p className="detail-facts">
+        <span><Clock3 size={14}/>{ready?'':'approx. '}{length(article,playbackRate)}{playbackRate!==1&&` at ${playbackRate.toLocaleString('en-US')}×`}</span>
+        <span>{words.toLocaleString('en-US')} words</span>
+        <span>{date(article.createdAt)}</span>
+        {article.language&&<span title="Detected article language">{article.language.toUpperCase()}</span>}
+        {voiceName&&<span title="Voice">{voiceName}</span>}
+      </p>
+    </header>
+    <div className="detail-actions">
+      {primary}
+      <div className="detail-tools">
+        {ready&&<a className="icon-button" href={`/api/articles/${article.id}/audio?v=${encodeURIComponent(article.publishedAt)}`} download aria-label="Download MP3" title="Download MP3"><Download size={18}/></a>}
+        {(ready||article.status==='failed'||article.status==='cancelled'||busy(article.status))&&<button className="icon-button" aria-label="Create a new version" title="Create a new version" aria-haspopup="dialog" disabled={pending||busy(article.status)||!configured} onClick={()=>setGeneration('reprocess')}><RotateCcw size={18}/></button>}
+        <button className="icon-button danger" aria-label="Delete article" title="Delete article" disabled={busy(article.status)||pending} onClick={()=>void action('delete')}><Trash2 size={18}/></button>
+      </div>
+    </div>
+    {article.error&&<div className="form-error" role="alert">{article.error}</div>}
+    {error&&<div className="form-error" role="alert">{error}</div>}
+    {versions.length>0&&<details className="version-history"><summary><History size={16}/>Previous versions <span>{versions.length}</span></summary><ul>{versions.map(version=><li key={version.versionId}><div><strong>{new Date(version.publishedAt).toLocaleString()}</strong><small>{voices.find(v=>v.voice===version.voice)?.name||version.voice||'Default voice'} · {listeningLength(version.duration,playbackRate)}</small></div><button className="icon-button" aria-label={`Listen to version from ${new Date(version.publishedAt).toLocaleString()}`} title="Listen to this version" onClick={()=>onPlay({...article,...version,status:'ready'})}><Play size={17}/></button><a className="icon-button" href={`/api/articles/${article.id}/audio?version=${encodeURIComponent(version.versionId)}`} download aria-label="Download this version" title="Download this version"><Download size={16}/></a></li>)}</ul></details>}
+    <div className="reader-tabs" role="tablist" aria-label="Text">
+      <button role="tab" aria-selected={tab==='original'} className={tab==='original'?'selected':''} onClick={()=>setTab('original')}><FileText size={16}/>Original</button>
+      <button role="tab" aria-selected={tab==='script'} className={tab==='script'?'selected':''} onClick={()=>setTab('script')}><AudioLines size={16}/>Listening version{article.script&&<Check size={13}/>}</button>
+    </div>
+    <div className="detail-text" role="tabpanel">
+      {tab==='original'?<Markdown text={article.original}/>
+        :article.script?(editable?<div className="script-edit"><textarea className="script-editor" aria-label="Edit listening version" value={draft} onChange={e=>setDraft(e.target.value)}/><button className="button secondary" disabled={pending||draft===article.script||!draft.trim()} onClick={()=>void action('save')}>Save listening version</button></div>:<ReaderText text={article.script}/>)
+        :<div className="empty-state compact"><AudioLines size={28}/><h3>No listening version yet.</h3></div>}
+    </div>
+  </div></Modal>{generation&&<GenerationModal article={article} voices={voices} intent={generation} onClose={()=>setGeneration(null)} onComplete={next=>{setArticle(next);setDraft(next.script);if(generation==='reprocess')onReprocess();setGeneration(null);onChange();}}/>}</>;
 }
 function GenerationModal({article,voices,intent,onClose,onComplete}:{article:Article;voices:CustomVoice[];intent:'process'|'reprocess';onClose:()=>void;onComplete:(article:Article)=>void}) {
   const [voice,setVoice]=useState(article.voice||'');
@@ -272,6 +338,13 @@ function SettingsForm({initial,onSave}:{initial:PublicSettings;onSave:(s:PublicS
   const sampleRevision=JSON.stringify([s.ttsProvider,s.ttsUrl,s.ttsModel,...(s.ttsProvider==='fish'?[s.fishNormalize,s.fishTemperature]:[])]);
   const samplesDisabled=dirty||pending||!s.ttsModel;
   const field=(key:keyof PublicSettings,value:string|number|boolean)=>setS(prev=>({...prev,[key]:value}));
+  // The reader saves its text size directly; adopt it as already saved.
+  const savedTextSize=initial.readerTextSize;
+  useEffect(()=>{
+    setS(prev=>prev.readerTextSize===savedTextSize?prev:{...prev,readerTextSize:savedTextSize});
+    const saved=JSON.parse(savedSnapshot.current);
+    if(saved.s.readerTextSize!==savedTextSize){saved.s.readerTextSize=savedTextSize;savedSnapshot.current=JSON.stringify(saved);}
+  },[savedTextSize]);
   function changeHeaders(update:(rows:HeaderRow[])=>HeaderRow[]) {
     setHeaderRows(update);
     setHeaderRevision(value=>value+1);
@@ -335,7 +408,7 @@ function SettingsForm({initial,onSave}:{initial:PublicSettings;onSave:(s:PublicS
     },700);
     return()=>clearTimeout(timer);
   },[s,voiceRows,headerRows,snapshot,dirty,pending,editingHeader,retry]);
-  return <form ref={form} className="settings-form" onSubmit={e=>e.preventDefault()}><section className="settings-section"><h2>Appearance</h2><label>Color mode<select value={s.theme} onChange={e=>field('theme',e.target.value)}><option value="light">Light</option><option value="dark">Dark</option><option value="auto">Automatic (system)</option></select></label></section><div className="settings-grid"><section className="settings-section"><h2>Text preparation</h2><label>LLM base URL<input type="url" required value={s.llmUrl} onChange={e=>field('llmUrl',e.target.value)}/></label><label>Model<input value={s.llmModel} onChange={e=>field('llmModel',e.target.value)} placeholder="Your provider's model ID"/></label><label>API key<input type="password" autoComplete="new-password" value={s.llmKey} onChange={e=>field('llmKey',e.target.value)} placeholder={s.hasLlmKey?'*****':''}/></label>
+  return <form ref={form} className="settings-form" onSubmit={e=>e.preventDefault()}><section className="settings-section"><h2>Appearance</h2><label>Color mode<select value={s.theme} onChange={e=>field('theme',e.target.value)}><option value="light">Light</option><option value="dark">Dark</option><option value="auto">Automatic (system)</option></select></label><label>Reader text size<select value={s.readerTextSize} onChange={e=>field('readerTextSize',e.target.value)}><option value="small">Small</option><option value="medium">Medium</option><option value="large">Large</option><option value="xlarge">Extra large</option></select><small>Also adjustable while reading along.</small></label></section><div className="settings-grid"><section className="settings-section"><h2>Text preparation</h2><label>LLM base URL<input type="url" required value={s.llmUrl} onChange={e=>field('llmUrl',e.target.value)}/></label><label>Model<input value={s.llmModel} onChange={e=>field('llmModel',e.target.value)} placeholder="Your provider's model ID"/></label><label>API key<input type="password" autoComplete="new-password" value={s.llmKey} onChange={e=>field('llmKey',e.target.value)} placeholder={s.hasLlmKey?'*****':''}/></label>
       <details className="settings-llm-headers">
         <summary>Custom LLM headers{Object.keys(s.llmHeaders).length>0?` · ${Object.keys(s.llmHeaders).length}`:''}</summary>
         <p className="muted">Headers save when you leave the fields. Use <code>{'{{session_id}}'}</code> for an automatic session ID.</p>

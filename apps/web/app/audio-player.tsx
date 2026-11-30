@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useId, useRef, useState, type CSSProperties, type RefObject } from 'react';
-import { AudioLines, ChevronDown, Download, List, LoaderCircle, Pause, Play, SkipBack, SkipForward, Volume2, VolumeX, X } from 'lucide-react';
+import { AudioLines, BookOpenText, ChevronDown, Download, List, LoaderCircle, Pause, Play, SkipBack, SkipForward, Volume2, VolumeX, X } from 'lucide-react';
 import type { PlayableArticle } from '@redread/core/types';
 import { timestamp } from '@redread/core/duration';
 import { usePlaybackProgress } from './use-playback-progress';
@@ -15,9 +15,9 @@ function SkipIcon({forward=false}:{forward?:boolean}) {
   </svg>;
 }
 
-export default function AudioPlayer({ article, onClose, onOpen, audioRef, playRef, onPausedChange, rate, onRateChange }: {
-  article: PlayableArticle; onClose: () => void; onOpen: () => void;
-  audioRef: RefObject<HTMLAudioElement|null>; playRef: RefObject<(()=>void)|null>; onPausedChange: (paused: boolean) => void;
+export default function AudioPlayer({ article, onClose, onOpen, onRead, reading, audioRef, playRef, seekRef, onPausedChange, rate, onRateChange }: {
+  article: PlayableArticle; onClose: () => void; onOpen: () => void; onRead: () => void; reading: boolean;
+  audioRef: RefObject<HTMLAudioElement|null>; playRef: RefObject<(()=>void)|null>; seekRef: RefObject<((time:number)=>void)|null>; onPausedChange: (paused: boolean) => void;
   rate: number; onRateChange: (rate: number) => void;
 }) {
   const audio = audioRef;
@@ -45,6 +45,7 @@ export default function AudioPlayer({ article, onClose, onOpen, audioRef, playRe
 
   useEffect(() => { if (audio.current) audio.current.playbackRate = rate; }, [audio, rate]);
   useEffect(() => { playRef.current=progress.play; return ()=>{playRef.current=null;}; },[playRef,progress.play]);
+  useEffect(() => { seekRef.current=progress.seek; return ()=>{seekRef.current=null;}; },[seekRef,progress.seek]);
   useEffect(() => { onPausedChange(paused); }, [paused,onPausedChange]);
   useEffect(() => {
     if (!rateOpen) return;
@@ -80,7 +81,7 @@ export default function AudioPlayer({ article, onClose, onOpen, audioRef, playRe
       onCanPlay={() => setWaiting(false)} onEnded={() => { setPaused(true); setWaiting(false); }}
       onError={() => { setError('Audio konnte nicht geladen werden.'); setWaiting(false); setPaused(true); }} />
     <div className="player-main">
-      <button className="player-article" onClick={onOpen} title={article.title} aria-label={`Open article: ${article.title}`}>
+      <button className="player-article" onClick={onOpen} title={article.title} aria-label={`Read along: ${article.title}`}>
         <AudioLines size={24}/><span><strong>{article.title}</strong><small>{article.source}{article.versionId&&` · Previous version · ${new Date(article.publishedAt).toLocaleString()}`}</small></span>
       </button>
       <div className="player-transport">
@@ -91,6 +92,7 @@ export default function AudioPlayer({ article, onClose, onOpen, audioRef, playRe
         <button className="icon-button player-skip" aria-label="15 Sekunden vor" disabled={progress.starting} onClick={() => seek((audio.current?.currentTime || 0) + 15)}><SkipIcon forward/></button>
       </div>
       <div className="player-options">
+        <button className="icon-button player-read" aria-label="Read along" title="Read along" aria-pressed={reading} onClick={onRead}><BookOpenText size={19}/></button>
         <div className="player-rate-control" ref={rateControl}>
           <button ref={rateButton} className="player-rate" aria-label={`Wiedergabetempo: ${rate.toLocaleString('de-DE')}×`} aria-expanded={rateOpen} aria-controls={rateId} onClick={() => setRateOpen(!rateOpen)}>{rate.toLocaleString('de-DE')}×</button>
           {rateOpen&&<div id={rateId} className="player-rate-menu" role="group" aria-label="Choose playback speed">

@@ -18,8 +18,11 @@ export interface PlaybackProgress {
 export interface PlaybackMutation {
   positionMs: number; completed: boolean; baseRevision: number; mutationId: string; changedAt?: number;
 }
+export const readerTextSizes = ['small', 'medium', 'large', 'xlarge'] as const;
+export type ReaderTextSize = typeof readerTextSizes[number];
 export interface Settings {
   theme: 'light' | 'dark' | 'auto';
+  readerTextSize: ReaderTextSize;
   llmUrl: string; llmModel: string; llmKey: string; llmHeaders: Record<string,string>; prompt: string;
   ttsProvider: 'openai' | 'fish'; ttsUrl: string; ttsModel: string; ttsKey: string; voice: string;
   fishNormalize: boolean; fishTemperature: number;
@@ -31,7 +34,7 @@ export interface Settings {
 export type PublicSettings = Omit<Settings,'llmHeaders'> & { llmHeaders: Record<string,string|null>; hasLlmKey: boolean; hasTtsKey: boolean; envFields: string[]; overriddenFields: string[] };
 export const busy = (status: Status) => ['queued', 'preparing', 'speaking', 'cancelling'].includes(status);
 export const defaults: Settings = {
-  theme: 'light',
+  theme: 'light', readerTextSize: 'medium',
   llmUrl: 'https://api.openai.com/v1', llmModel: 'openai/gpt-5.6-luna', llmKey: '', llmHeaders: {},
   ttsProvider: 'openai', ttsUrl: 'https://api.openai.com/v1', ttsModel: '', ttsKey: '', voice: 'alloy', languageVoices: {}, customVoices: [],
   fishNormalize: false, fishTemperature: 0.4,
