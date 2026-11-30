@@ -32,7 +32,10 @@ jobs:
   extension:
     name: Browser extension
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # Mozilla's signing queue can take several minutes.
+    timeout-minutes: 30
+    # The AMO credentials are environment secrets of "Firefox".
+    environment: Firefox
     permissions:
       contents: write
     env:
