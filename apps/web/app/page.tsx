@@ -41,7 +41,9 @@ export default function Home() {
   const fileDragDepth=useRef(0);
   const [selected,setSelected]=useState<Article|null>(null); const [playing,setPlaying]=useState<PlayableArticle|null>(null);
   const playerAudio=useRef<HTMLAudioElement>(null); const playerPlay=useRef<(()=>void)|null>(null); const playerSeek=useRef<((time:number)=>void)|null>(null); const [playerPaused,setPlayerPaused]=useState(true);
-  const [playbackRate,setPlaybackRate]=useState(1);
+  const [playbackRate,setPlaybackRateState]=useState(1);
+  useEffect(()=>{try {const saved=Number(localStorage.getItem('redread-playback-rate'));if(Number.isFinite(saved)&&saved>=0.5&&saved<=3)setPlaybackRateState(saved);} catch { /* Private mode */ }},[]);
+  const setPlaybackRate=useCallback((rate:number)=>{setPlaybackRateState(rate);try {localStorage.setItem('redread-playback-rate',String(rate));} catch { /* Private mode */ }},[]);
   const [playPending,setPlayPending]=useState<string|null>(null);
   const [stopPending,setStopPending]=useState<string[]>([]);
   const [search,setSearch]=useState(''); const [filter,setFilter]=useState('all');
