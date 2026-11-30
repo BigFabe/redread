@@ -92,7 +92,8 @@ async function handleRequest(req: Request, context: Context) {
     }
     if (resource === 'settings' && req.method === 'GET') return json(publicSettings());
     // Reading preferences change from the reader itself, without resubmitting every setting.
-    if (resource === 'settings' && path.length === 1 && req.method === 'PATCH') {
+    // POST serves clients without PATCH support (Android's HttpURLConnection).
+    if (resource === 'settings' && path.length === 1 && (req.method === 'PATCH' || req.method === 'POST')) {
       const input = z.object({readerTextSize:z.enum(readerTextSizes)}).strict().parse(await req.json());
       saveSettings({...settings(),...input});
       return json(publicSettings());

@@ -26,6 +26,18 @@ final class Glyph extends Drawable {
             case "search": c.drawCircle(10.5f,10.5f,6,p); c.drawLine(15,15,20,20,p); break;
             case "settings": c.drawLine(4,7,20,7,p); c.drawLine(4,17,20,17,p); p.setStyle(Paint.Style.FILL); c.drawCircle(9,7,3,p); c.drawCircle(15,17,3,p); break;
             case "refresh": c.drawArc(4,4,20,20,35,280,false,p); path.moveTo(19,3); path.lineTo(20,9); path.lineTo(14,8); c.drawPath(path,p); break;
+            case "left": path.moveTo(15,5); path.lineTo(8,12); path.lineTo(15,19); c.drawPath(path,p); break;
+            case "book":
+                path.moveTo(12,7); path.cubicTo(10,5.5f,7,5,3,5); path.lineTo(3,18); path.cubicTo(7,18,10,18.5f,12,20);
+                path.cubicTo(14,18.5f,17,18,21,18); path.lineTo(21,5); path.cubicTo(17,5,14,5.5f,12,7); path.lineTo(12,20); c.drawPath(path,p); break;
+            case "smaller": case "larger":
+                p.setStyle(Paint.Style.FILL); p.setTypeface(Typeface.create("sans-serif-medium",0)); p.setTextAlign(Paint.Align.CENTER);
+                p.setTextSize(name.equals("larger") ? 15 : 11); c.drawText("A",10,name.equals("larger") ? 18 : 17,p); p.setStyle(Paint.Style.STROKE);
+                c.drawLine(16,6,22,6,p); if (name.equals("larger")) c.drawLine(19,3,19,9,p); p.setTextAlign(Paint.Align.LEFT); break;
+            case "locate": case "locateoff":
+                c.drawCircle(12,12,6.5f,p); c.drawLine(12,2,12,5.5f,p); c.drawLine(12,18.5f,12,22,p); c.drawLine(2,12,5.5f,12,p); c.drawLine(18.5f,12,22,12,p);
+                if (name.equals("locate")) { p.setStyle(Paint.Style.FILL); c.drawCircle(12,12,2.5f,p); } else c.drawLine(4,4,20,20,p); break;
+            case "external": c.drawLine(7,17,17,7,p); path.moveTo(9,7); path.lineTo(17,7); path.lineTo(17,15); c.drawPath(path,p); break;
             case "wave": for(int i=0;i<5;i++) { float h = new float[]{5,12,19,12,5}[i]; c.drawLine(4+i*4,12-h/2,4+i*4,12+h/2,p); } break;
             case "back": case "forward":
                 boolean back = name.equals("back"); c.drawArc(3,4,21,22,back ? -40 : -140,back ? 285 : -285,false,p);

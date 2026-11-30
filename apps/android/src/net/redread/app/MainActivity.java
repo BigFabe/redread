@@ -13,8 +13,8 @@ import org.json.*;
 import java.util.concurrent.*;
 
 public final class MainActivity extends Activity {
-    private static final int BG = Color.rgb(248,249,251), INK = Color.rgb(37,38,53), MUTED = Color.rgb(123,126,139), RED = Color.rgb(215,71,82);
-    private final ExecutorService io = Executors.newFixedThreadPool(2);
+    static final int BG = Color.rgb(248,249,251), INK = Color.rgb(37,38,53), MUTED = Color.rgb(123,126,139), RED = Color.rgb(215,71,82);
+    final ExecutorService io = Executors.newFixedThreadPool(3);
     private final Handler handler = new Handler();
     private LinearLayout root, list, playerBox;
     private TextView status, playerTitle, time, miniSync, fullSync;
@@ -24,7 +24,7 @@ public final class MainActivity extends Activity {
     private AlertDialog chapterDialog;
     private PlaybackService chapterPlayer;
     private int chapterGeneration;
-    private Typeface bodyFont, headingFont;
+    Typeface bodyFont, headingFont;
     private Dialog playerDialog;
     private TextView fullTitle;
     private ProgressBar miniProgress;
@@ -33,7 +33,8 @@ public final class MainActivity extends Activity {
     private PlaybackService seekPlayer;
     private int seekGeneration;
     private JSONArray articles = new JSONArray();
-    private String base = "", serverId = "", pendingShare = "", pendingTitle = "";
+    String base = "";
+    private String serverId = "", pendingShare = "", pendingTitle = "";
     private int connectionGeneration;
     private boolean loading, seeking;
     private AlertDialog importDialog;
@@ -66,19 +67,19 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() { super.onResume(); handler.post(tick); }
     @Override protected void onPause() { handler.removeCallbacks(tick); super.onPause(); }
     @Override protected void onDestroy() { if (chapterDialog != null) chapterDialog.dismiss(); if (playerDialog != null) playerDialog.dismiss(); io.shutdown(); super.onDestroy(); }
-    private int dp(int n) { return (int)(getResources().getDisplayMetrics().density * n + .5f); }
-    private LinearLayout column() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
-    private LinearLayout row() { LinearLayout l = new LinearLayout(this); l.setGravity(Gravity.CENTER_VERTICAL); return l; }
-    private TextView text(String value, int size, int color) { TextView v = new TextView(this); v.setText(value); v.setTypeface(bodyFont); v.setTextSize(size); v.setTextColor(color); v.setPadding(0, dp(4), 0, dp(4)); return v; }
-    private void bold(TextView v) { v.setTypeface(headingFont); }
-    private ImageButton icon(String glyph, String label, Runnable action) {
+    int dp(int n) { return (int)(getResources().getDisplayMetrics().density * n + .5f); }
+    LinearLayout column() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
+    LinearLayout row() { LinearLayout l = new LinearLayout(this); l.setGravity(Gravity.CENTER_VERTICAL); return l; }
+    TextView text(String value, int size, int color) { TextView v = new TextView(this); v.setText(value); v.setTypeface(bodyFont); v.setTextSize(size); v.setTextColor(color); v.setPadding(0, dp(4), 0, dp(4)); return v; }
+    void bold(TextView v) { v.setTypeface(headingFont); }
+    ImageButton icon(String glyph, String label, Runnable action) {
         ImageButton b = new ImageButton(this); b.setImageDrawable(new Glyph(glyph, RED)); b.setContentDescription(label); b.setTooltipText(label);
         b.setBackground(background(Color.TRANSPARENT)); b.setPadding(dp(12), dp(12), dp(12), dp(12));
         b.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48))); b.setOnClickListener(v -> action.run()); return b;
     }
-    private void togglePlayback() { PlaybackService p = PlaybackService.current; if (p != null) { if (p.playing() || p.playRequested()) p.pause(); else p.play(); updatePlayer(); } }
-    private GradientDrawable background(int color) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(14)); return d; }
-    private Button button(String label, Runnable action) {
+    void togglePlayback() { PlaybackService p = PlaybackService.current; if (p != null) { if (p.playing() || p.playRequested()) p.pause(); else p.play(); updatePlayer(); } }
+    GradientDrawable background(int color) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(14)); return d; }
+    Button button(String label, Runnable action) {
         Button b = new Button(this); b.setText(label); b.setTypeface(bodyFont); b.setBackground(background(Color.TRANSPARENT)); b.setAllCaps(false); b.setTextSize(14); b.setTextColor(RED); b.setMinHeight(dp(48)); b.setMinimumWidth(0); b.setOnClickListener(v -> action.run()); return b;
     }
     private EditText input(String hint) { EditText v = new EditText(this); v.setTypeface(bodyFont); v.setBackgroundTintList(android.content.res.ColorStateList.valueOf(RED)); v.setTextSize(16); v.setTextColor(INK); v.setHint(hint); v.setHintTextColor(MUTED); v.setSingleLine(true); return v; }
@@ -113,7 +114,7 @@ public final class MainActivity extends Activity {
         LinearLayout mini = row(); playerTitle = text("", 14, INK); bold(playerTitle); playerTitle.setMaxLines(2); playerTitle.setEllipsize(TextUtils.TruncateAt.END);
         mini.addView(playerTitle, new LinearLayout.LayoutParams(0, dp(56), 1)); playerTitle.setOnClickListener(v -> showPlayer()); playerTitle.setContentDescription("Open player");
         miniSpeedButton = button("1×", this::showPlaybackSpeed); miniSpeedButton.setSingleLine(true); mini.addView(miniSpeedButton, new LinearLayout.LayoutParams(dp(56), dp(48)));
-        toggle = icon("play", "Play", this::togglePlayback); mini.addView(toggle); mini.addView(icon("down", "Open player", this::showPlayer)); playerBox.addView(mini);
+        mini.addView(icon("book", "Read along", this::openReader)); toggle = icon("play", "Play", this::togglePlayback); mini.addView(toggle); playerBox.addView(mini);
         miniProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal); miniProgress.setProgressTintList(android.content.res.ColorStateList.valueOf(RED)); playerBox.addView(miniProgress, new LinearLayout.LayoutParams(-1, dp(2)));
         miniSync = text("", 12, MUTED); playerBox.addView(miniSync);
         root.addView(playerBox);
@@ -126,6 +127,8 @@ public final class MainActivity extends Activity {
         Artwork art = new Artwork(this, p.id, "redread", true); int width = getResources().getDisplayMetrics().widthPixels - dp(96); int size = Math.min(dp(280), width);
         LinearLayout.LayoutParams artLayout = new LinearLayout.LayoutParams(size, size); artLayout.gravity = Gravity.CENTER_HORIZONTAL; artLayout.setMargins(0, dp(20), 0, dp(20)); panel.addView(art, artLayout);
         fullTitle = text(p.title, 22, INK); bold(fullTitle); panel.addView(fullTitle);
+        Button read = button("Read along", () -> { playerDialog.dismiss(); openReader(); }); Glyph book = new Glyph("book", RED); book.setBounds(0, 0, dp(20), dp(20)); read.setCompoundDrawablesRelative(book, null, null, null);
+        read.setCompoundDrawablePadding(dp(8)); read.setGravity(Gravity.START | Gravity.CENTER_VERTICAL); panel.addView(read, new LinearLayout.LayoutParams(-2, dp(48)));
         seek = new SeekBar(this); seek.setProgressTintList(android.content.res.ColorStateList.valueOf(RED)); seek.setThumbTintList(android.content.res.ColorStateList.valueOf(RED)); seek.setContentDescription("Playback position"); panel.addView(seek);
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar bar,int value,boolean user) {}
@@ -153,7 +156,12 @@ public final class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this); scroll.addView(panel); playerDialog.setContentView(scroll); playerDialog.show();
         playerDialog.getWindow().setLayout(-1, -2); playerDialog.getWindow().setGravity(Gravity.BOTTOM); updatePlayer();
     }
-    private void showPlaybackSpeed() {
+    /** Follow the episode that is playing right now. */
+    void openReader() {
+        PlaybackService p = PlaybackService.current; if (p == null || p.audioId.isEmpty()) return;
+        new ReadAlongScreen(this, p.id, p.audioId, p.title).show();
+    }
+    void showPlaybackSpeed() {
         final PlaybackService p = PlaybackService.current; if (p == null) return;
         final float[] speeds = {.75f, 1f, 1.25f, 1.5f, 1.75f, 2f};
         String[] labels = new String[speeds.length]; int selected = -1;
@@ -239,7 +247,7 @@ public final class MainActivity extends Activity {
             if (!isDestroyed() && server.equals(base) && request == connectionGeneration) { loading = false; status.setText(connectionError(e)); }
         }); } });
     }
-    private void listen(JSONObject article) {
+    void listen(JSONObject article) {
         if (!ProgressSync.uuid(serverId) || !ProgressSync.uuid(article.optString("audioId"))) {
             status.setText("Upgrade the Redread server, then refresh. This episode needs a versioned audioId."); return;
         }
@@ -266,18 +274,20 @@ public final class MainActivity extends Activity {
             TextView name = text(a.optString("title"), 15, INK); bold(name); name.setMaxLines(3); name.setEllipsize(TextUtils.TruncateAt.END); copy.addView(name); copy.addView(meta);
             if (!ready) { String detail = state.equals("failed") ? a.optString("error") : a.optString("progress"); if (!detail.isEmpty()) copy.addView(text(detail, 12, MUTED)); }
             if (ready) card.addView(icon("play", "Listen to " + a.optString("title"), () -> listen(a)));
-            else if (state.equals("draft") || state.equals("failed")) card.addView(icon("refresh", state.equals("failed") ? "Try again" : "Create listening version", () -> process(a)));
+            else if (state.equals("draft") || state.equals("failed")) card.addView(icon("refresh", state.equals("failed") ? "Try again" : "Create listening version", () -> process(a, null)));
+            card.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x14252635), null, new android.graphics.drawable.ColorDrawable(Color.WHITE)));
+            card.setOnClickListener(v -> new ArticleScreen(this, a).show()); card.setContentDescription("Open article: " + a.optString("title"));
             list.addView(card, new LinearLayout.LayoutParams(-1, -2));
             View divider = new View(this); divider.setBackgroundColor(0xffe8e9ee); list.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
         }
         if (count == 0) list.addView(text(query.isEmpty() ? "Your library is still empty.\nUse \"Share → redread\" to add your first article." : "No matching articles found.", 16, MUTED));
     }
     private String label(String state) { switch(state) { case "draft": return "Draft"; case "queued": return "Queued"; case "preparing": return "Preparing text"; case "speaking": return "Creating audio"; case "failed": return "Failed"; default: return state; } }
-    private void process(JSONObject article) {
+    void process(JSONObject article, Runnable done) {
         final String server = base;
         io.execute(() -> { try {
             Api.request(server, "/api/articles/" + article.optString("id") + "/process", new JSONObject());
-            runOnUiThread(() -> { if (!isDestroyed()) refresh(); });
+            runOnUiThread(() -> { if (!isDestroyed()) { refresh(); if (done != null) done.run(); } });
         } catch (Exception e) {
             runOnUiThread(() -> { if (!isDestroyed()) new AlertDialog.Builder(this).setMessage(e.getMessage()).setPositiveButton("OK", null).show(); });
         } });
@@ -313,7 +323,7 @@ public final class MainActivity extends Activity {
             catch (Exception e) { runOnUiThread(() -> { if (isDestroyed()) return; dialog.getButton(-1).setEnabled(true); dialog.getButton(-2).setEnabled(true); dialog.setCancelable(true); feedback.setText(e.getMessage() + "\nIf the connection drops, check your library before sending again."); }); } });
         })); dialog.show();
     }
-    private static String clock(int ms) { int s = ms/1000; return s >= 3600 ? String.format(java.util.Locale.ROOT, "%d:%02d:%02d", s/3600, s/60%60, s%60) : String.format(java.util.Locale.ROOT, "%d:%02d", s/60, s%60); }
+    static String clock(int ms) { int s = ms/1000; return s >= 3600 ? String.format(java.util.Locale.ROOT, "%d:%02d:%02d", s/3600, s/60%60, s%60) : String.format(java.util.Locale.ROOT, "%d:%02d", s/60, s%60); }
     private void updatePlayer() {
         PlaybackService p = PlaybackService.current;
         if (chapterDialog != null && chapterDialog.isShowing()) {
