@@ -4,6 +4,8 @@ export interface Article {
   id: string; title: string; url: string; source: string; original: string; script: string;
   status: Status; progress: string; error: string; createdAt: string; publishedAt: string;
   duration: number; audioBytes: number; recipe: string; language: string; voice: string; audioId: string;
+  /** Short LLM teaser shown on library cards; empty until generated. */
+  summary: string;
   chapters: AudioChapter[];
   /** Set by the API while processing: the first finished audio can already be streamed. */
   liveAudio?: boolean;

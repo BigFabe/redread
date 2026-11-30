@@ -140,7 +140,7 @@ async function handleRequest(req: Request, context: Context) {
       return json(publicSettings());
     }
     if (resource !== 'articles') return json({error:'Not found.'},404);
-    if (!id && req.method === 'GET') return json(listArticles().map(({original,script,recipe,...a}) => ({...a,liveAudio:liveAudio(a),excerpt:script.trim().slice(0,220),wordCount:original.split(/\s+/).length,hasScript:!!script})));
+    if (!id && req.method === 'GET') return json(listArticles().map(({original,script,recipe,...a}) => ({...a,liveAudio:liveAudio(a),excerpt:script.replace(/^#+\s*/gm,'').replace(/\s*\[break\]/g,'').replace(/\s+/g,' ').trim().slice(0,220),wordCount:original.split(/\s+/).length,hasScript:!!script})));
     if (!id && req.method === 'POST') {
       const input = z.object({url:z.union([httpUrl,z.literal('')]).optional(), title:z.string().trim().max(300).optional(),text:z.string().trim().max(200000).optional(),source:z.literal('PDF').optional(),process:z.boolean().optional(),voice:z.string().trim().max(200).optional()}).parse(await req.json());
       if (!input.text && !input.url) return json({error:'Please provide a URL or paste article text.'},400);

@@ -1,5 +1,5 @@
-import { claimArticle, getArticle, failArticle, recoverJobs, settings } from '@redread/core/db';
-import { processArticle } from '@redread/core/pipeline';
+import { claimArticle, getArticle, failArticle, recoverJobs, settings, nextUnsummarized, patchArticle } from '@redread/core/db';
+import { processArticle, summarizeArticle } from '@redread/core/pipeline';
 
 recoverJobs();
 const initial = settings();
@@ -7,6 +7,23 @@ console.log(`redread worker ready: ${initial.articleConcurrency} articles, ${ini
 let stopping = false;
 process.on('SIGTERM', () => { stopping = true; });
 process.on('SIGINT', () => { stopping = true; });
+// Library card teasers, one at a time and newest first. Also fills in older
+// articles. Failures are retried after the next worker restart.
+const summaryFailures = new Set<string>();
+const summaries = (async () => {
+  while (!stopping) {
+    const s = settings();
+    const article = s.llmModel ? nextUnsummarized(summaryFailures) : undefined;
+    if (!article) { await new Promise(resolve => setTimeout(resolve, 2000)); continue; }
+    try {
+      const summary = await summarizeArticle(s, article.original);
+      if (getArticle(article.id)?.summary === '') patchArticle(article.id, {summary});
+    } catch (error) {
+      summaryFailures.add(article.id);
+      console.error('Summary failed:', article.id, error instanceof Error ? error.message : error);
+    }
+  }
+})();
 const active = new Set<Promise<void>>();
 while (!stopping) {
   while (!stopping && active.size < settings().articleConcurrency) {
@@ -31,4 +48,4 @@ while (!stopping) {
   }
   await new Promise(resolve => setTimeout(resolve, 250));
 }
-await Promise.all(active);
+await Promise.all([...active, summaries]);

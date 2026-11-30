@@ -49,6 +49,10 @@ if (!(db.prepare('PRAGMA table_info(articles)').all() as {name:string}[]).some(c
   try { db.exec("ALTER TABLE articles ADD COLUMN audioId TEXT NOT NULL DEFAULT ''"); }
   catch(error){if(!(db.prepare('PRAGMA table_info(articles)').all() as {name:string}[]).some(column=>column.name==='audioId'))throw error;}
 }
+if (!(db.prepare('PRAGMA table_info(articles)').all() as {name:string}[]).some(column=>column.name==='summary')) {
+  try { db.exec("ALTER TABLE articles ADD COLUMN summary TEXT NOT NULL DEFAULT ''"); }
+  catch(error){if(!(db.prepare('PRAGMA table_info(articles)').all() as {name:string}[]).some(column=>column.name==='summary'))throw error;}
+}
 if (!(db.prepare('PRAGMA table_info(playback_progress)').all() as {name:string}[]).some(column=>column.name==='changedAt')) {
   try { db.exec('ALTER TABLE playback_progress ADD COLUMN changedAt INTEGER NOT NULL DEFAULT 0'); }
   catch(error){if(!(db.prepare('PRAGMA table_info(playback_progress)').all() as {name:string}[]).some(column=>column.name==='changedAt'))throw error;}
@@ -89,6 +93,12 @@ export function getArticle(id: string): Article | undefined {
   const article = db.prepare('SELECT * FROM articles WHERE id=?').get(id) as unknown as Article | undefined;
   return article ? withChapters(article) : undefined;
 }
+/** Newest article that still needs a library summary, skipping IDs that already failed in this process. */
+export function nextUnsummarized(skip: Set<string>): Article | undefined {
+  const rows = db.prepare("SELECT id FROM articles WHERE summary='' AND status NOT IN ('draft','cancelled') AND original<>'' ORDER BY createdAt DESC").all() as {id:string}[];
+  const row = rows.find(row => !skip.has(row.id));
+  return row ? getArticle(row.id) : undefined;
+}
 export function articleDir(id: string) {
   if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error('Invalid article ID.');
   return join(dataDir, 'articles', id);
@@ -109,7 +119,7 @@ export function addArticle(input: Pick<Article, 'title' | 'url' | 'source' | 'or
 }
 export function patchArticle(id: string, patch: Partial<Omit<Article, 'id' | 'chapters' | 'liveAudio'>>, unlessCancelled = false) {
   const entries = Object.entries(patch);
-  const allowed = new Set(['title','url','source','original','script','status','progress','error','publishedAt','duration','audioBytes','recipe','language','voice','audioId']);
+  const allowed = new Set(['title','url','source','original','script','status','progress','error','publishedAt','duration','audioBytes','recipe','language','voice','audioId','summary']);
   if (!entries.length || entries.some(([key]) => !allowed.has(key))) throw new Error('Invalid change.');
   const result = db.prepare(`UPDATE articles SET ${entries.map(([key]) => `${key}=?`).join(',')} WHERE id=?${unlessCancelled ? " AND status NOT IN ('cancelling','cancelled')" : ''}`).run(...entries.map(([,v]) => v!), id);
   if (unlessCancelled && !result.changes) throw new DOMException('Processing cancelled.', 'AbortError');
