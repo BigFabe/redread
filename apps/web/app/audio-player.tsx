@@ -15,6 +15,33 @@ function SkipIcon({forward=false}:{forward?:boolean}) {
   </svg>;
 }
 
+export function RateControl({rate, onRateChange}: {rate: number; onRateChange: (rate: number) => void}) {
+  const [open, setOpen] = useState(false);
+  const control = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const id = useId();
+  useEffect(() => {
+    if (!open) return;
+    function outside(event: PointerEvent) {
+      if (!control.current?.contains(event.target as Node)) setOpen(false);
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key==='Escape') { setOpen(false); button.current?.focus(); }
+    }
+    document.addEventListener('pointerdown',outside);
+    document.addEventListener('keydown',escape);
+    return () => { document.removeEventListener('pointerdown',outside); document.removeEventListener('keydown',escape); };
+  },[open]);
+  return <div className="player-rate-control" ref={control}>
+    <button ref={button} className="player-rate" aria-label={`Wiedergabetempo: ${rate.toLocaleString('de-DE')}×`} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>{rate.toLocaleString('de-DE')}×</button>
+    {open&&<div id={id} className="player-rate-menu" role="group" aria-label="Choose playback speed">
+      <label htmlFor={`${id}-slider`}>Wiedergabetempo <output>{rate.toLocaleString('de-DE')}×</output></label>
+      <input id={`${id}-slider`} type="range" min={0.5} max={3} step={0.05} value={rate} aria-label="Wiedergabetempo" aria-valuetext={`${rate.toLocaleString('de-DE')}×`} onChange={e => onRateChange(Number(e.target.value))}/>
+      <div className="player-rate-limits"><span>0,5×</span><span>3×</span></div>
+    </div>}
+  </div>;
+}
+
 export default function AudioPlayer({ article, onClose, onOpen, onRead, reading, audioRef, playRef, seekRef, onPausedChange, rate, onRateChange }: {
   article: PlayableArticle; onClose: () => void; onOpen: () => void; onRead: () => void; reading: boolean;
   audioRef: RefObject<HTMLAudioElement|null>; playRef: RefObject<(()=>void)|null>; seekRef: RefObject<((time:number)=>void)|null>; onPausedChange: (paused: boolean) => void;
@@ -23,15 +50,11 @@ export default function AudioPlayer({ article, onClose, onOpen, onRead, reading,
   const audio = audioRef;
   const audioId = article.audioId || article.versionId || '';
   const audioUrl = `/api/articles/${article.id}/audio?version=${encodeURIComponent(audioId)}`;
-  const progress = usePlaybackProgress(article.id,audioId,audio);
+  const progress = usePlaybackProgress(article.id,audioId,audio,article.resumeAt);
   const [paused, setPaused] = useState(true);
   const [waiting, setWaiting] = useState(false);
   const [position, setPosition] = useState(0);
   const [duration, setDuration] = useState(article.duration || 0);
-  const [rateOpen, setRateOpen] = useState(false);
-  const rateControl = useRef<HTMLDivElement>(null);
-  const rateButton = useRef<HTMLButtonElement>(null);
-  const rateId = useId();
   const [muted, setMuted] = useState(false);
   const [error, setError] = useState('');
   const chapters = article.chapters || [];
@@ -47,18 +70,6 @@ export default function AudioPlayer({ article, onClose, onOpen, onRead, reading,
   useEffect(() => { playRef.current=progress.play; return ()=>{playRef.current=null;}; },[playRef,progress.play]);
   useEffect(() => { seekRef.current=progress.seek; return ()=>{seekRef.current=null;}; },[seekRef,progress.seek]);
   useEffect(() => { onPausedChange(paused); }, [paused,onPausedChange]);
-  useEffect(() => {
-    if (!rateOpen) return;
-    function outside(event: PointerEvent) {
-      if (!rateControl.current?.contains(event.target as Node)) setRateOpen(false);
-    }
-    function escape(event: KeyboardEvent) {
-      if (event.key==='Escape') { setRateOpen(false); rateButton.current?.focus(); }
-    }
-    document.addEventListener('pointerdown',outside);
-    document.addEventListener('keydown',escape);
-    return () => { document.removeEventListener('pointerdown',outside); document.removeEventListener('keydown',escape); };
-  },[rateOpen]);
 
   function seek(value: number) {
     if (!audio.current || !Number.isFinite(audio.current.duration)) return;
@@ -93,14 +104,7 @@ export default function AudioPlayer({ article, onClose, onOpen, onRead, reading,
       </div>
       <div className="player-options">
         <button className="icon-button player-read" aria-label="Read along" title="Read along" aria-pressed={reading} onClick={onRead}><BookOpenText size={19}/></button>
-        <div className="player-rate-control" ref={rateControl}>
-          <button ref={rateButton} className="player-rate" aria-label={`Wiedergabetempo: ${rate.toLocaleString('de-DE')}×`} aria-expanded={rateOpen} aria-controls={rateId} onClick={() => setRateOpen(!rateOpen)}>{rate.toLocaleString('de-DE')}×</button>
-          {rateOpen&&<div id={rateId} className="player-rate-menu" role="group" aria-label="Choose playback speed">
-            <label htmlFor={`${rateId}-slider`}>Wiedergabetempo <output>{rate.toLocaleString('de-DE')}×</output></label>
-            <input id={`${rateId}-slider`} type="range" min={0.5} max={3} step={0.05} value={rate} aria-label="Wiedergabetempo" aria-valuetext={`${rate.toLocaleString('de-DE')}×`} onChange={e => onRateChange(Number(e.target.value))}/>
-            <div className="player-rate-limits"><span>0,5×</span><span>3×</span></div>
-          </div>}
-        </div>
+        <RateControl rate={rate} onRateChange={onRateChange}/>
         <button className="icon-button player-mute" aria-label={muted?'Ton einschalten':'Stummschalten'} onClick={() => { if(audio.current) audio.current.muted=!muted; setMuted(!muted); }}>{muted?<VolumeX size={19}/>:<Volume2 size={19}/>}</button>
         <a className="icon-button" href={audioUrl} download aria-label="Audio herunterladen"><Download size={19}/></a>
         <button className="icon-button" aria-label="Close player" onClick={onClose}><X size={19}/></button>

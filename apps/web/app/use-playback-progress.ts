@@ -5,15 +5,19 @@ import { PlaybackSync, type SyncView } from './playback-sync';
 
 const RESUME_REWIND_MS = 10000;
 
-export function usePlaybackProgress(articleId:string,audioId:string,audio:RefObject<HTMLAudioElement|null>) {
+/** `resumeAt` (seconds) continues where live playback of the unfinished episode stopped. */
+export function usePlaybackProgress(articleId:string,audioId:string,audio:RefObject<HTMLAudioElement|null>,resumeAt?:number) {
   const [view,setView] = useState<SyncView>({message:'Hörposition wird geladen…'});
   const [starting,setStarting] = useState(false);
+  const resume = useRef(resumeAt);
   const controls = useRef({play:()=>{},pause:()=>{},seek:(_value:number)=>{}});
   useEffect(()=>{
     const element = audio.current;
     if(!element)return;
     let disposed = false, restoring = false, active = false, completed = false;
     let token = 0, pendingPlay = false;
+    // Kept until playback really starts, so a blocked autoplay does not lose it.
+    let handoff = resume.current;
     let pendingSeek:number|undefined;
     // What this player last reported or restored. A player only reports
     // positions it actually moved to: a paused player must not overwrite a
@@ -76,7 +80,10 @@ export function usePlaybackProgress(articleId:string,audioId:string,audio:RefObj
         if(disposed||attempt!==token)return;
         const snapshot = await sync?.prepare();
         if(disposed||attempt!==token)return;
-        if(snapshot) {
+        if(handoff!==undefined) {
+          active = true; completed = false;
+          await restore(handoff*1000);
+        } else if(snapshot) {
           // Keep the actual checkpoint intact until playback really starts.
           // A cancelled/blocked autoplay must not repeatedly subtract time.
           active = false;
@@ -109,7 +116,7 @@ export function usePlaybackProgress(articleId:string,audioId:string,audio:RefObj
       void save();
       element!.currentTime = target;
     }
-    function playing() { active=true; completed=false; void save(true); }
+    function playing() { handoff=undefined; active=true; completed=false; void save(true); }
     function paused() { if(!pendingPlay&&!element!.ended)void save(true); }
     function seeked() { if(!restoring&&active) {pendingSeek=undefined;completed=false;void save(true);} }
     function ended() { active=true;completed=true;void save(true); }

@@ -6,7 +6,8 @@ import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Article, AudioChapter, Settings } from './types';
 import { articleDir, patchArticle, settings } from './db';
-import { createLimiter, mapConcurrent } from './concurrency';
+import { createLimiter } from './concurrency';
+import { clearLiveAudio, writeLiveAudio } from './live-audio';
 import { languagePrompt, parseDetectedLanguage, voiceForLanguage } from './language';
 import { normalizeArticleText } from './text';
 import { chapterPrompt, chapterSections, chapterMetadata } from './chapters';
@@ -61,6 +62,18 @@ export function speechParts(sections: SpeechSection[], concurrency: number) {
   return sections.flatMap((section, sectionIndex) => splitSpeech(section.text, Math.ceil(concurrency / sections.length)).map((text, index) => ({
     text, section: sectionIndex, chapter: hasChapters && index === 0 ? section.title ?? '' : undefined,
   })));
+}
+export interface SpeechChunk { text: string; title?: string; heading: boolean }
+/**
+ * TTS inputs of one block of the listening version (one LLM excerpt, or a
+ * whole edited script) in order. Chunks never cross a block or chapter, so
+ * each block can be spoken as soon as its text exists. `heading` marks the
+ * chunk that starts a chapter section.
+ */
+export function blockSpeechParts(block: string, concurrency: number, blocks = 1): SpeechChunk[] {
+  const sections = speechSections(block);
+  const target = Math.ceil(Math.ceil(concurrency / blocks) / Math.max(1, sections.length));
+  return sections.flatMap(section => splitSpeech(section.text, target).map((text, index) => ({text, title: section.title, heading: section.title !== undefined && index === 0})));
 }
 type SpeechRecipe = Pick<Settings, 'ttsProvider' | 'ttsUrl' | 'ttsModel' | 'voice'> & Partial<Pick<Settings, 'fishNormalize' | 'fishTemperature'>>;
 /** Cache key of one TTS chunk; also identifies chunk files listed in concat.txt. */
@@ -119,7 +132,7 @@ export async function audioDuration(file: string, signal?: AbortSignal) {
   return duration;
 }
 export async function processArticle(article: Article, signal?: AbortSignal) {
-  const update = (patch: Partial<Omit<Article, 'id' | 'chapters'>>) => {
+  const update = (patch: Partial<Omit<Article, 'id' | 'chapters' | 'liveAudio'>>) => {
     signal?.throwIfAborted();
     return patchArticle(article.id, patch, true);
   };
@@ -127,79 +140,136 @@ export async function processArticle(article: Article, signal?: AbortSignal) {
   const s = settings();
   const sessionId = randomUUID();
   const dir = articleDir(article.id);
-  let language=article.language;
-  if (!language) {
-    update({progress:'Detecting language'});
-    language=await detectLanguage(s,article.original,signal,sessionId);
-    update({language});
-  }
-  s.voice=article.voice||voiceForLanguage(language,s.languageVoices,s.voice);
+  clearLiveAudio(dir);
+  // Language detection, the listening version and TTS overlap: every excerpt
+  // is spoken as soon as its text exists. After the first failure, remaining
+  // work is aborted and running work drained before the failure is reported.
+  const halt = new AbortController();
+  const work = signal ? AbortSignal.any([signal, halt.signal]) : halt.signal;
+  const jobs: Promise<unknown>[] = [];
+  let failure: {error: unknown} | undefined;
+  const track = <T>(job: Promise<T>) => {
+    jobs.push(job);
+    job.catch(error => { if (!failure) { failure = {error}; halt.abort(error); } });
+    return job;
+  };
   const textSettings = {...s, prompt: `${s.prompt}\n\n${chapterPrompt}\n\nIf this excerpt contains only material that the instructions above require you to remove (for example, bibliographic references), return exactly ${noSpokenContent} and nothing else. Use this marker only when no spoken content remains, never for substantive prose. Do not return an empty response. Omit headings that belong only to removed material.`};
-  const recipe = {llmUrl: s.llmUrl, llmModel: s.llmModel, prompt: textSettings.prompt, ttsProvider: s.ttsProvider, ttsUrl: s.ttsUrl, ttsModel: s.ttsModel, voice: s.voice, language, ...(s.ttsProvider === 'fish' ? {fishNormalize: s.fishNormalize, fishTemperature: s.fishTemperature} : {})};
-  update({recipe: JSON.stringify(recipe)});
-  let script = article.script;
-  if (!script) {
-    const sections = chapterSections(article.original);
-    const parts = sections.flatMap(section => splitText(section.text, s.llmChunkChars, Math.ceil(s.llmConcurrency / sections.length)));
+  const language = article.language ? Promise.resolve(article.language) : track(detectLanguage(s, article.original, work, sessionId));
+  const recipeJob = track(language.then(language => {
+    const voice = article.voice || voiceForLanguage(language, s.languageVoices, s.voice);
+    const recipe = {llmUrl: s.llmUrl, llmModel: s.llmModel, prompt: textSettings.prompt, ttsProvider: s.ttsProvider, ttsUrl: s.ttsUrl, ttsModel: s.ttsModel, voice, language, ...(s.ttsProvider === 'fish' ? {fishNormalize: s.fishNormalize, fishTemperature: s.fishTemperature} : {})};
+    update({language, recipe: JSON.stringify(recipe)});
+    return {recipe, speak: {...s, voice}};
+  }));
+
+  const excerpts = chapterSections(article.original).flatMap((section, _, sections) => splitText(section.text, s.llmChunkChars, Math.ceil(s.llmConcurrency / sections.length)));
+  const textFile = (part: string) => join(dir, `text-${createHash('sha256').update(JSON.stringify([s.llmUrl,s.llmModel,textSettings.prompt,part])).digest('hex')}.txt`);
+  let blocks: Promise<string>[];
+  if (article.script) {
+    // Reuse the per-excerpt split while the cached excerpts still form the
+    // stored listening version, so a resumed job finds its audio chunks again.
+    const cached = excerpts.map(part => { const file = textFile(part); return existsSync(file) ? readFileSync(file, 'utf8') : undefined; });
+    const intact = cached.every(text => text !== undefined) && cached.filter(text => text!.trim()).join('\n\n') === article.script;
+    blocks = (intact ? cached as string[] : [article.script]).map(text => Promise.resolve(text));
+  } else {
     const pending = new Map<string, Promise<string>>();
-    let completed = 0;
-    update({progress: `Listening version · 0 of ${parts.length} sections complete`});
-    const result = await mapConcurrent(parts, 32, async part => {
-      signal?.throwIfAborted();
-      const hash = createHash('sha256').update(JSON.stringify([s.llmUrl,s.llmModel,textSettings.prompt,part])).digest('hex');
-      let job = pending.get(hash);
+    blocks = excerpts.map(part => {
+      const file = textFile(part);
+      let job = pending.get(file);
       if (!job) {
-        job = (async () => {
-          const file = join(dir, `text-${hash}.txt`);
+        job = track((async () => {
           if (existsSync(file)) return readFileSync(file, 'utf8');
-          const output = await llmSlot(() => prepareText(textSettings, part, signal, sessionId), signal);
+          const output = await llmSlot(() => prepareText(textSettings, part, work, sessionId), work);
           const text = output === noSpokenContent ? '' : output;
-          signal?.throwIfAborted();
+          work.throwIfAborted();
           writeFileSync(file, text, {mode: 0o600});
           return text;
-        })();
-        pending.set(hash, job);
+        })());
+        pending.set(file, job);
       }
-      const text = await job;
-      update({progress: `Listening version · ${++completed} of ${parts.length} sections complete`});
-      return text;
+      return job;
     });
-    script = result.filter(text => text.trim()).join('\n\n');
-    update({script});
   }
-  update({status: 'speaking'});
-  // Headings are read without their navigation prefix.
-  const sections = speechSections(script);
-  const parts = speechParts(sections, settings().ttsConcurrency);
-  if (!parts.length) throw new Error('The listening version contains no text to speak.');
+
+  let textDone = 0, textComplete = false, audioDone = 0, audioKnown = 0;
+  const report = () => update({progress: textComplete
+    ? `Audio · ${audioDone} of ${audioKnown} sections complete`
+    : `Listening version · ${textDone} of ${blocks.length} sections complete · Audio · ${audioDone} ready`});
+  report();
+  const scriptJob = track(Promise.all(blocks.map(block => block.then(text => { textDone++; if (!textComplete) report(); return text; }))).then(texts => {
+    const script = article.script || texts.filter(text => text.trim()).join('\n\n');
+    textComplete = true;
+    update({...(article.script ? {} : {script}), status: 'speaking'});
+    report();
+    return script;
+  }));
+
   const pendingAudio = new Map<string, Promise<{filename: string; duration: number}>>();
-  let completedAudio = 0;
-  update({progress: `Audio · 0 of ${parts.length} sections complete`});
-  const files = await mapConcurrent(parts, 32, async part => {
-    signal?.throwIfAborted();
-    const hash = audioChunkHash(s, part.text);
+  const synthesize = (speak: Settings, text: string, priority: number) => {
+    const hash = audioChunkHash(speak, text);
     let job = pendingAudio.get(hash);
     if (!job) {
-      job = (async () => {
+      job = track((async () => {
         const filename = `audio-${hash}.mp3`; const file = join(dir, filename);
         if (!existsSync(file)) {
           await ttsSlot(async () => {
-            const response = await speech(s, part.text, signal);
+            const response = await speech(speak, text, work);
             const bytes = Buffer.from(await response.arrayBuffer());
-            signal?.throwIfAborted();
+            work.throwIfAborted();
             if (!bytes.length) throw new Error('The TTS model returned no audio.');
             writeFileSync(file+'.tmp', bytes, {mode: 0o600}); renameSync(file+'.tmp', file);
-          }, signal);
+          }, work, priority);
         }
         // Chunk durations anchor chapters and read-along timing.
-        return {filename, duration: await audioDuration(file, signal)};
-      })();
+        return {filename, duration: await audioDuration(file, work)};
+      })());
       pendingAudio.set(hash, job);
     }
-    const file = await job;
-    update({progress: `Audio · ${++completedAudio} of ${parts.length} sections complete`});
-    return file;
+    return job;
+  };
+  type Chunk = SpeechChunk & {audio?: {filename: string; duration: number}};
+  const known: (Chunk[] | undefined)[] = blocks.map(() => undefined);
+  let published = -1;
+  // Listeners can start with the first chunks; the list only ever grows in episode order.
+  const publish = (complete = false) => {
+    const files: string[] = [];
+    prefix: for (const chunks of known) {
+      if (!chunks) break;
+      for (const chunk of chunks) { if (!chunk.audio) break prefix; files.push(chunk.audio.filename); }
+    }
+    if (files.length === published && !complete) return;
+    published = files.length;
+    work.throwIfAborted();
+    writeLiveAudio(dir, {files, complete});
+  };
+  const blockAudio = blocks.map((block, blockIndex) => track(Promise.all([block, recipeJob]).then(async ([text, {speak}]) => {
+    const chunks: Chunk[] = blockSpeechParts(text, s.ttsConcurrency, blocks.length);
+    known[blockIndex] = chunks; audioKnown += chunks.length; report();
+    // Earlier chunks are needed first by anyone already listening.
+    await Promise.all(chunks.map(async (chunk, index) => {
+      chunk.audio = await synthesize(speak, chunk.text, blockIndex * 1000 + index);
+      audioDone++; report(); publish();
+    }));
+    return chunks;
+  })));
+
+  for (let settled = -1; settled !== jobs.length;) { settled = jobs.length; await Promise.allSettled(jobs); }
+  if (failure) throw failure.error;
+  signal?.throwIfAborted();
+  const script = await scriptJob;
+  const {recipe} = await recipeJob;
+  const chunks = (await Promise.all(blockAudio)).flat();
+  if (!chunks.length) throw new Error('The listening version contains no text to speak.');
+  publish(true);
+  // Headings are read without their navigation prefix.
+  const sections = speechSections(script);
+  const hasChapters = chunks.some(chunk => chunk.title !== undefined);
+  let section = -1;
+  const parts = chunks.map((chunk, index) => {
+    if (chunk.heading || section < 0) section++;
+    return {text: chunk.text, section, chapter: !hasChapters ? undefined : chunk.heading ? chunk.title ?? '' : index === 0 ? '' : undefined};
   });
+  const files = chunks.map(chunk => chunk.audio!);
   update({progress: 'Combining audio file'});
   writeFileSync(join(dir,'concat.txt'), files.map(f => `file '${f.filename}'`).join('\n'));
   const chapters: AudioChapter[] = [];
@@ -219,7 +289,7 @@ export async function processArticle(article: Article, signal?: AbortSignal) {
   update({progress: 'Preparing read-along text'});
   try {
     const readAlong = buildReadAlong({
-      audioId, sections, language, duration, silences: await detectSilences(join(dir,'episode.tmp.mp3'), signal),
+      audioId, sections, language: recipe.language, duration, silences: await detectSilences(join(dir,'episode.tmp.mp3'), signal),
       chunks: parts.map((part, index) => ({section: part.section, text: part.text, duration: files[index].duration})),
     });
     writeFileSync(join(dir,'read-along.tmp.json'), JSON.stringify(readAlong), {mode: 0o600});

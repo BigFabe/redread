@@ -107,7 +107,7 @@ export function addArticle(input: Pick<Article, 'title' | 'url' | 'source' | 'or
     .run(id, input.title, input.url, input.source, input.original, new Date().toISOString());
   return getArticle(id)!;
 }
-export function patchArticle(id: string, patch: Partial<Omit<Article, 'id' | 'chapters'>>, unlessCancelled = false) {
+export function patchArticle(id: string, patch: Partial<Omit<Article, 'id' | 'chapters' | 'liveAudio'>>, unlessCancelled = false) {
   const entries = Object.entries(patch);
   const allowed = new Set(['title','url','source','original','script','status','progress','error','publishedAt','duration','audioBytes','recipe','language','voice','audioId']);
   if (!entries.length || entries.some(([key]) => !allowed.has(key))) throw new Error('Invalid change.');
@@ -228,7 +228,7 @@ export function reprocessArticle(id: string, voice?:string, mode:ReprocessMode='
     mkdirSync(archive, {recursive:true, mode:0o700});
     writeFileSync(join(archive,'article.json'), JSON.stringify(article), {mode:0o600});
     for (const name of readdirSync(dir)) {
-      if (!/^(?:text-[a-f0-9]+\.txt|audio-[a-f0-9]+\.mp3(?:\.tmp)?|script\.txt|episode(?:\.tmp)?\.mp3|concat\.txt|chapters\.ffmeta|read-along\.json)$/.test(name)) continue;
+      if (!/^(?:text-[a-f0-9]+\.txt|audio-[a-f0-9]+\.mp3(?:\.tmp)?|script\.txt|episode(?:\.tmp)?\.mp3|concat\.txt|chapters\.ffmeta|read-along\.json|live\.json)$/.test(name)) continue;
       renameSync(join(dir,name),join(archive,name)); moved.push(name);
     }
     const result = patchArticle(id, {...(voice!==undefined?{voice}:{}),script:mode==='audio'?article.script:'',language:mode==='audio'?article.language:'',status:'queued',error:'',progress:mode==='audio'?'Recreating audio':'Recreating text and audio',recipe:'',publishedAt:'',duration:0,audioBytes:0,audioId:''});

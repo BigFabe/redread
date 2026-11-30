@@ -2,6 +2,7 @@
 import { useState, useEffect, useRef, useCallback, type FormEvent, type ReactNode } from 'react';
 import { AudioLines, Library, Settings2, Upload, Plus, Search, ArrowUpRight, Link as LinkIcon, FileText, X, Check, Clock3, Play, Pause, RotateCcw, Download, Trash2, LoaderCircle, AlertCircle, Pencil, History, Square, BookOpenText } from 'lucide-react';
 import AudioPlayer from './audio-player';
+import LivePlayer from './live-player';
 import ReaderText from './reader-text';
 import ReadAlongView from './read-along';
 import Markdown from './markdown';
@@ -67,9 +68,9 @@ export default function Home() {
   },[theme]);
   const readerTextSize=settings?.readerTextSize||'medium';
   useEffect(()=>{document.documentElement.dataset.readerSize=readerTextSize;},[readerTextSize]);
-  const reading=view==='reader'&&!!playing;
+  const reading=view==='reader'&&!!playing&&!playing.live;
   // The reader follows the player; without playback there is nothing to follow.
-  useEffect(()=>{if(view==='reader'&&!playing)setView('library');},[view,playing]);
+  useEffect(()=>{if(view==='reader'&&(!playing||playing.live))setView('library');},[view,playing]);
   const previousView=useRef(view);
   useEffect(()=>{if(previousView.current==='reader'&&view!=='reader')window.scrollTo(0,0);previousView.current=view;},[view]);
   async function changeTextSize(size:ReaderTextSize) {
@@ -112,7 +113,11 @@ export default function Home() {
       return;
     }
     setPlayPending(id);
-    try { setPlaying(await api<Article>(`articles/${id}`)); }
+    try {
+      const article=await api<Article>(`articles/${id}`);
+      // While processing, listen to the audio generated so far.
+      setPlaying(busy(article.status)?{...article,live:true}:article);
+    }
     catch(e) { setNotice((e as Error).message); }
     finally { setPlayPending(null); }
   }
@@ -121,7 +126,7 @@ export default function Home() {
       <a href="/" className="brand" aria-label="redread home" onClick={e=>{if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();setView('library');}}><img className="brand-mark" src="/logo.png" alt="" width={36} height={39}/>redread<span className="brand-dot">.</span></a>
       <nav aria-label="Main navigation">
         <button className={view==='library'?'nav-item active':'nav-item'} onClick={()=>setView('library')}><Library size={19}/>Library<span className="nav-count">{articles.length}</span></button>
-        {playing&&<button className={view==='reader'?'nav-item active':'nav-item'} onClick={()=>setView('reader')}><BookOpenText size={19}/>Read along</button>}
+        {playing&&!playing.live&&<button className={view==='reader'?'nav-item active':'nav-item'} onClick={()=>setView('reader')}><BookOpenText size={19}/>Read along</button>}
         <button className={view==='settings'?'nav-item active':'nav-item'} onClick={()=>setView('settings')}><Settings2 size={19}/>Settings</button>
       </nav>
     </aside>
@@ -164,7 +169,7 @@ export default function Home() {
           </div>
           <div className="collection-head"><div className="filter-tabs" role="group" aria-label="Filter articles">{[['all','All articles',articles.length],['ready','Ready to listen',ready.length],['active','In progress',pending.length],['draft','Drafts',articles.filter(a=>a.status==='draft'||a.status==='failed'||a.status==='cancelled').length]].map(([key,label,count])=><button key={key} className={filter===key?'selected':''} onClick={()=>setFilter(String(key))}>{label}<span>{count}</span></button>)}</div><label className="search"><Search size={17}/><input aria-label="Search library" placeholder="Search library…" value={search} onChange={e=>setSearch(e.target.value)}/></label></div>
           {loading?<div className="empty-state"><LoaderCircle className="spin"/><h3>Loading library…</h3></div>:!articles.length?null:!filtered.length?<section className="empty-state"><Search size={25}/><h3>No matching articles.</h3><button className="text-link" onClick={()=>{setSearch('');setFilter('all');}}>Reset filters</button></section>:<div className="article-grid">{filtered.map((a,i)=><article key={a.id} className="article-card"><button className="card-open" aria-label={`Open article: ${a.title}`} onClick={()=>void openArticle(a.id)}><div className={`card-art tone-${i%4}`}><span className="card-source">{a.source}</span><span className="card-monogram">{a.title.slice(0,1).toUpperCase()}<span>↗</span></span><Wave/><span className={`status-badge ${a.status}`}>{busy(a.status)?<LoaderCircle size={12} className="spin"/>:a.status==='ready'?<Check size={12}/>:a.status==='failed'?<AlertCircle size={12}/>:<FileText size={12}/>} {statusLabels[a.status]}</span></div><div className="card-body"><h3>{a.title}</h3><p>{a.excerpt}</p></div></button><div className="card-footer"><div className="card-meta"><span><Clock3 size={13}/>{a.duration?'':'approx. '}{length(a,playbackRate)}</span><span>{date(a.createdAt)}</span></div><div className="card-actions">
-            {busy(a.status)?<button className="icon-button card-stop" title={a.status==='cancelling'?'Stopping processing':'Stop processing'} aria-label={`Stop processing: ${a.title}`} disabled={stopPending.includes(a.id)||a.status==='cancelling'} onClick={()=>void stopCard(a.id)}><Square size={16} fill="currentColor"/></button>:<button className="card-play" title={a.status!=='ready'?'No audio yet':playing?.id===a.id&&!playing.versionId&&!playerPaused?'Pause':'Play'} disabled={a.status!=='ready'||playPending!==null} aria-label={playing?.id===a.id&&!playing.versionId&&!playerPaused?`Pause: ${a.title}`:`Play: ${a.title}`} onClick={()=>void playCard(a.id)}>
+            {busy(a.status)&&<button className="icon-button card-stop" title={a.status==='cancelling'?'Stopping processing':'Stop processing'} aria-label={`Stop processing: ${a.title}`} disabled={stopPending.includes(a.id)||a.status==='cancelling'} onClick={()=>void stopCard(a.id)}><Square size={16} fill="currentColor"/></button>}{(!busy(a.status)||a.liveAudio||playing?.id===a.id&&playing.live)&&<button className="card-play" title={a.status!=='ready'&&!busy(a.status)?'No audio yet':playing?.id===a.id&&!playing.versionId&&!playerPaused?'Pause':busy(a.status)?'Listen while generating':'Play'} disabled={(a.status!=='ready'&&!a.liveAudio&&!(playing?.id===a.id&&playing.live))||playPending!==null} aria-label={playing?.id===a.id&&!playing.versionId&&!playerPaused?`Pause: ${a.title}`:`Play: ${a.title}`} onClick={()=>void playCard(a.id)}>
               {playPending===a.id?<LoaderCircle size={16} className="spin"/>:playing?.id===a.id&&!playing.versionId&&!playerPaused?<Pause size={16} fill="currentColor"/>:<Play size={16} fill="currentColor"/>}
             </button>}
             {a.url&&<a className="card-original" title="Open original article" href={a.url} target="_blank" rel="noreferrer" aria-label={`Open original article: ${a.title}`}><ArrowUpRight size={18}/></a>}
@@ -175,8 +180,9 @@ export default function Home() {
       </main>
     </div>
     {notice&&<div className="toast" role="status">{notice}<button className="icon-button" aria-label="Close notification" onClick={()=>setNotice('')}><X size={16}/></button></div>}
-    {selected&&<ArticleModal initial={selected} playbackRate={playbackRate} voices={settings?.customVoices||[]} configured={configured} onReprocess={()=>{if(playing?.id===selected.id&&!playing.versionId)setPlaying(null);}} onClose={()=>setSelected(null)} onChange={()=>void refresh()} onPlay={a=>{if(playing?.id===a.id&&playing.versionId===a.versionId&&playing.publishedAt===a.publishedAt&&playerAudio.current)playerPlay.current?.();else setPlaying(a);setSelected(null);setView('reader');}} onSettings={()=>{setSelected(null);setView('settings');}}/>}
-    {playing&&<AudioPlayer key={`${playing.id}:${playing.audioId||playing.versionId||playing.publishedAt}`} article={playing} rate={playbackRate} onRateChange={setPlaybackRate} audioRef={playerAudio} playRef={playerPlay} seekRef={playerSeek} onPausedChange={setPlayerPaused} reading={reading} onClose={()=>setPlaying(null)} onOpen={()=>setView('reader')} onRead={()=>setView(reading?'library':'reader')}/>}
+    {selected&&<ArticleModal initial={selected} playbackRate={playbackRate} voices={settings?.customVoices||[]} configured={configured} onReprocess={()=>{if(playing?.id===selected.id&&!playing.versionId)setPlaying(null);}} onClose={()=>setSelected(null)} onChange={()=>void refresh()} onPlay={a=>{if(playing?.id===a.id&&playing.versionId===a.versionId&&playing.publishedAt===a.publishedAt&&!!playing.live===!!a.live&&playerAudio.current)playerPlay.current?.();else setPlaying(a);setSelected(null);setView('reader');}} onSettings={()=>{setSelected(null);setView('settings');}}/>}
+    {playing?.live&&<LivePlayer key={`${playing.id}:live`} article={playing} rate={playbackRate} onRateChange={setPlaybackRate} audioRef={playerAudio} playRef={playerPlay} onPausedChange={setPlayerPaused} onClose={()=>setPlaying(null)} onOpen={()=>void openArticle(playing.id)} onReady={(article,position)=>setPlaying({...article,resumeAt:position})}/>}
+    {playing&&!playing.live&&<AudioPlayer key={`${playing.id}:${playing.audioId||playing.versionId||playing.publishedAt}`} article={playing} rate={playbackRate} onRateChange={setPlaybackRate} audioRef={playerAudio} playRef={playerPlay} seekRef={playerSeek} onPausedChange={setPlayerPaused} reading={reading} onClose={()=>setPlaying(null)} onOpen={()=>setView('reader')} onRead={()=>setView(reading?'library':'reader')}/>}
   </div>;
 }
 function ArticleModal({initial,voices,configured,onClose,onChange,onPlay,onSettings,onReprocess,playbackRate}:{playbackRate:number;voices:CustomVoice[];onReprocess:()=>void;initial:Article;configured:boolean;onClose:()=>void;onChange:()=>void;onPlay:(a:PlayableArticle)=>void;onSettings:()=>void}) {
@@ -218,7 +224,7 @@ function ArticleModal({initial,voices,configured,onClose,onChange,onPlay,onSetti
   const primary=ready
     ?<button className="button primary" onClick={()=>onPlay(article)}><Play size={17} fill="currentColor"/>Listen &amp; read along</button>
     :busy(article.status)
-    ?<div className="processing" role="status"><LoaderCircle size={18} className="spin"/>{article.progress}<button className="icon-button" aria-label="Stop processing" title={article.status==='cancelling'?'Stopping processing':'Stop processing'} disabled={pending||article.status==='cancelling'} onClick={()=>void action('cancel')}><Square size={15} fill="currentColor"/></button></div>
+    ?<div className="processing" role="status"><LoaderCircle size={18} className="spin"/>{article.progress}{article.liveAudio&&<button className="icon-button" aria-label="Listen while generating" title="Listen while generating" onClick={()=>onPlay({...article,live:true})}><Play size={15} fill="currentColor"/></button>}<button className="icon-button" aria-label="Stop processing" title={article.status==='cancelling'?'Stopping processing':'Stop processing'} disabled={pending||article.status==='cancelling'} onClick={()=>void action('cancel')}><Square size={15} fill="currentColor"/></button></div>
     :<button className="button primary" disabled={pending} onClick={()=>configured?setGeneration('process'):onSettings()}><AudioLines size={17}/>{configured?['failed','cancelled'].includes(article.status)?'Resume processing':'Create audio':'Connect models'}</button>;
   return <><Modal title={article.title} wide className="article-modal" head={head} onClose={onClose}><div className="article-detail">
     <header className="detail-header">

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { createReadStream, existsSync, statSync, openSync, fstatSync, closeSync } from 'node:fs';
 import { Readable } from 'node:stream';
-import { addArticle, listArticles, getArticle, publicSettings, settings, saveSettings, resetSettings, queueArticle, cancelArticle, patchArticle, deleteArticle } from '@redread/core/db';
+import { addArticle, listArticles, getArticle, publicSettings, settings, saveSettings, resetSettings, queueArticle, cancelArticle, patchArticle, deleteArticle, articleDir } from '@redread/core/db';
 import { busy, readerTextSizes } from '@redread/core/types';
 import { reprocessArticle, listAudioVersions, audioAsset, serverId, getPlayback, savePlayback } from '@redread/core/db';
 import { languageVoices } from '@redread/core/language';
@@ -12,6 +12,11 @@ import { normalizeLlmHeaders, parseLlmHeaders } from '@redread/core/llm-headers'
 import { extractArticle } from '@redread/core/extract';
 import { readAlong } from '@redread/core/read-along';
 import { extensionOrigin, extensionImport } from '@redread/core/extension-access';
+import { readLiveAudio, streamableMp3 } from '@redread/core/live-audio';
+import { setTimeout as delay } from 'node:timers/promises';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { Article } from '@redread/core/types';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 const json = (data: unknown, status = 200) => Response.json(data, {status,headers:{'Cache-Control':'no-store'}});
@@ -34,6 +39,31 @@ const settingsSchema = z.object({
   ttsConcurrency: z.number().int().min(1).max(32),
   llmChunkChars: z.number().int().min(1000).max(12000),
 });
+const generating = (article: Pick<Article,'status'>) => article.status === 'preparing' || article.status === 'speaking';
+const liveAudio = (article: Pick<Article,'id'|'status'>) => generating(article) && !!readLiveAudio(articleDir(article.id))?.files.length;
+/**
+ * The unfinished episode as one continuous MP3: finished TTS chunks in order,
+ * waiting for the next one until the worker marks the list complete. Seeking
+ * is not possible; clients switch to the final MP3 once it exists.
+ */
+function liveStream(id: string, signal: AbortSignal) {
+  const dir = articleDir(id);
+  let next = 0;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        while (!signal.aborted) {
+          const live = readLiveAudio(dir);
+          if (live && next < live.files.length) { controller.enqueue(streamableMp3(await readFile(join(dir, live.files[next++])))); return; }
+          const article = getArticle(id);
+          if (!live || live.complete || !article || !(generating(article) || article.status === 'ready')) break;
+          await delay(400, undefined, {signal});
+        }
+      } catch { /* Aborted, or the chunks were archived: end the stream. */ }
+      controller.close();
+    },
+  });
+}
 type Context = {params: Promise<{path: string[]}>};
 async function handleRequest(req: Request, context: Context) {
   try {
@@ -110,7 +140,7 @@ async function handleRequest(req: Request, context: Context) {
       return json(publicSettings());
     }
     if (resource !== 'articles') return json({error:'Not found.'},404);
-    if (!id && req.method === 'GET') return json(listArticles().map(({original,script,recipe,...a}) => ({...a,excerpt:script.trim().slice(0,220),wordCount:original.split(/\s+/).length,hasScript:!!script})));
+    if (!id && req.method === 'GET') return json(listArticles().map(({original,script,recipe,...a}) => ({...a,liveAudio:liveAudio(a),excerpt:script.trim().slice(0,220),wordCount:original.split(/\s+/).length,hasScript:!!script})));
     if (!id && req.method === 'POST') {
       const input = z.object({url:z.union([httpUrl,z.literal('')]).optional(), title:z.string().trim().max(300).optional(),text:z.string().trim().max(200000).optional(),source:z.literal('PDF').optional(),process:z.boolean().optional(),voice:z.string().trim().max(200).optional()}).parse(await req.json());
       if (!input.text && !input.url) return json({error:'Please provide a URL or paste article text.'},400);
@@ -147,6 +177,11 @@ async function handleRequest(req: Request, context: Context) {
       catch(error) { return json({error:error instanceof Error?error.message:'Playback could not be saved.'},503); }
       return result.conflict ? json({error:'Playback changed on another device.',current:{...result.current,serverId}},409) : json({...result.current,serverId});
     }
+    if (action === 'live' && path.length === 3 && (req.method === 'GET' || req.method === 'HEAD')) {
+      if (!liveAudio(article)) return json({error:'No audio is available yet.'},404);
+      const headers = {'Content-Type':'audio/mpeg','Cache-Control':'no-store'};
+      return new Response(req.method === 'HEAD' ? null : liveStream(id,req.signal),{headers});
+    }
     if (action === 'audio' && (req.method === 'GET' || req.method === 'HEAD')) {
       const versionId = new URL(req.url).searchParams.get('version');
       const asset = audioAsset(id,versionId ?? article.audioId);
@@ -181,7 +216,7 @@ async function handleRequest(req: Request, context: Context) {
       const {voice,mode}=z.object({voice:z.string().trim().max(200).optional(),mode:z.enum(['audio','all']).default('all')}).parse(body?JSON.parse(body):{});
       return json(action==='process'?queueArticle(id,voice):reprocessArticle(id,voice,mode));
     }
-    if (!action && req.method === 'GET') return json(article);
+    if (!action && req.method === 'GET') return json({...article,liveAudio:liveAudio(article)});
     if (!action && req.method === 'PATCH') {
       const patch=z.object({title:z.string().trim().min(1).max(500).optional(),script:z.string().trim().min(1).max(250000).optional()}).refine(value=>value.title!==undefined||value.script!==undefined,{message:'Provide a title or listening version.'}).parse(await req.json());
       if (patch.script!==undefined && (busy(article.status) || article.status === 'ready')) return json({error:'Only drafts and failed articles can be edited.'},409);

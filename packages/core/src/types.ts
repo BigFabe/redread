@@ -5,10 +5,13 @@ export interface Article {
   status: Status; progress: string; error: string; createdAt: string; publishedAt: string;
   duration: number; audioBytes: number; recipe: string; language: string; voice: string; audioId: string;
   chapters: AudioChapter[];
+  /** Set by the API while processing: the first finished audio can already be streamed. */
+  liveAudio?: boolean;
 }
 export type ReprocessMode = 'audio' | 'all';
 export type AudioVersion = Pick<Article, 'publishedAt' | 'duration' | 'audioBytes' | 'voice' | 'audioId' | 'chapters'> & {versionId: string};
-export type PlayableArticle = Article & {versionId?: string};
+/** `live` plays the unfinished episode; `resumeAt` continues the final MP3 where live playback stopped (seconds). */
+export type PlayableArticle = Article & {versionId?: string; live?: boolean; resumeAt?: number};
 export interface PlaybackProgress {
   articleId: string; audioId: string; positionMs: number; completed: boolean;
   revision: number; mutationId: string; updatedAt: string;
