@@ -29,9 +29,14 @@ final class ReadAlongScreen {
     private final Dialog dialog;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ScrollView scroll;
-    private final TextView body, meta, note, resume, time;
-    private final ImageButton toggle, follow, smaller, larger;
-    private final ProgressBar progress;
+    private final TextView body, meta, note, resume, elapsed, total, chapter, sync;
+    private final ImageButton toggle, follow, smaller, larger, chapterPrevious, chapterNext;
+    private final Button speed;
+    private final SeekBar seek;
+    private final LinearLayout chapters;
+    private boolean seeking;
+    private PlaybackService seekPlayer;
+    private int seekGeneration;
     private final ArrayList<int[]> sentences = new ArrayList<>(); // {startMs, textStart, textEnd}
     private final BackgroundColorSpan highlight = new BackgroundColorSpan(HIGHLIGHT);
     private final ForegroundColorSpan past = new ForegroundColorSpan(PAST);
@@ -48,8 +53,8 @@ final class ReadAlongScreen {
         frame.setOnApplyWindowInsetsListener((view, insets) -> { view.setPadding(0, insets.getSystemWindowInsetTop(), 0, insets.getSystemWindowInsetBottom()); return insets.consumeSystemWindowInsets(); });
 
         LinearLayout toolbar = ui.row(); toolbar.setPadding(ui.dp(4), 0, ui.dp(8), 0);
-        toolbar.addView(ui.icon("left", "Close read along", dialog::dismiss));
-        TextView heading = ui.text("Read along", 15, MainActivity.INK); ui.bold(heading); heading.setSingleLine(true);
+        toolbar.addView(ui.icon("down", "Close player", dialog::dismiss));
+        TextView heading = ui.text("Now playing", 15, MainActivity.INK); ui.bold(heading); heading.setSingleLine(true);
         toolbar.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
         smaller = ui.icon("smaller", "Smaller text", () -> resize(-1)); larger = ui.icon("larger", "Larger text", () -> resize(1));
         follow = ui.icon("locate", "Follow along automatically", () -> { if (following) setFollowing(false); else backToCurrent(); });
@@ -65,29 +70,62 @@ final class ReadAlongScreen {
         body = new TextView(ui); body.setTypeface(ui.bodyFont); body.setTextColor(MainActivity.INK); body.setLineSpacing(0, 1.45f);
         body.setPadding(0, ui.dp(22), 0, ui.getResources().getDisplayMetrics().heightPixels * 2 / 5);
         content.addView(body, new LinearLayout.LayoutParams(-1, -2));
-        scroll.addView(content); root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-
-        // Compact transport: the text gets the room, the essentials stay at hand.
-        progress = new ProgressBar(ui, null, android.R.attr.progressBarStyleHorizontal);
-        progress.setProgressTintList(android.content.res.ColorStateList.valueOf(MainActivity.RED));
-        root.addView(progress, new LinearLayout.LayoutParams(-1, ui.dp(3)));
-        LinearLayout controls = ui.row(); controls.setPadding(ui.dp(16), ui.dp(4), ui.dp(16), ui.dp(4)); controls.setBackgroundColor(Color.WHITE);
-        time = ui.text("", 12, MainActivity.MUTED); time.setFontFeatureSettings("tnum"); controls.addView(time, new LinearLayout.LayoutParams(0, -2, 1));
-        controls.addView(ui.icon("back", "Back 15 seconds", () -> { PlaybackService p = player(); if (p != null) p.seek(p.position() - 15000); }));
-        toggle = ui.icon("play", "Play", ui::togglePlayback);
-        GradientDrawable circle = new GradientDrawable(); circle.setShape(GradientDrawable.OVAL); circle.setColor(MainActivity.RED); toggle.setBackground(circle);
-        LinearLayout.LayoutParams toggleLayout = new LinearLayout.LayoutParams(ui.dp(52), ui.dp(52)); toggleLayout.setMargins(ui.dp(10), 0, ui.dp(10), 0);
-        controls.addView(toggle, toggleLayout);
-        controls.addView(ui.icon("forward", "Forward 30 seconds", () -> { PlaybackService p = player(); if (p != null) p.seek(p.position() + 30000); }));
-        View spacer = new View(ui); controls.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1));
-        root.addView(controls, new LinearLayout.LayoutParams(-1, ui.dp(68)));
-
+        // The "back to current sentence" pill floats just above the player controls.
+        FrameLayout reading = new FrameLayout(ui);
+        scroll.addView(content); reading.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(reading, new LinearLayout.LayoutParams(-1, 0, 1));
         resume = ui.text("Back to current sentence", 14, Color.WHITE); resume.setTypeface(ui.headingFont); resume.setGravity(Gravity.CENTER);
         GradientDrawable pill = new GradientDrawable(); pill.setColor(MainActivity.INK); pill.setCornerRadius(ui.dp(24)); resume.setBackground(pill);
         resume.setPadding(ui.dp(20), ui.dp(10), ui.dp(20), ui.dp(10)); resume.setElevation(ui.dp(6)); resume.setVisibility(View.GONE);
         resume.setOnClickListener(v -> backToCurrent());
         FrameLayout.LayoutParams resumeLayout = new FrameLayout.LayoutParams(-2, ui.dp(44), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        resumeLayout.bottomMargin = ui.dp(68 + 3 + 16); frame.addView(resume, resumeLayout);
+        resumeLayout.bottomMargin = ui.dp(16); reading.addView(resume, resumeLayout);
+
+        // The full player: position, chapters, transport, speed and sync, below the text.
+        LinearLayout player = ui.column(); player.setBackgroundColor(Color.WHITE); player.setPadding(ui.dp(12), ui.dp(6), ui.dp(12), ui.dp(4));
+        player.setElevation(ui.dp(8));
+        seek = new SeekBar(ui); seek.setContentDescription("Playback position");
+        seek.setProgressTintList(android.content.res.ColorStateList.valueOf(MainActivity.RED)); seek.setThumbTintList(android.content.res.ColorStateList.valueOf(MainActivity.RED));
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar bar, int value, boolean user) { if (user) elapsed.setText(MainActivity.clock(value)); }
+            public void onStartTrackingTouch(SeekBar bar) { seeking = true; seekPlayer = player(); seekGeneration = seekPlayer == null ? -1 : seekPlayer.identityGeneration(); }
+            public void onStopTrackingTouch(SeekBar bar) {
+                PlaybackService p = player();
+                // Never seek an episode that replaced the one being dragged.
+                if (p != null && p == seekPlayer && p.identityGeneration() == seekGeneration) { p.seek(bar.getProgress()); setFollowing(true); }
+                seeking = false; seekPlayer = null;
+            }
+        });
+        player.addView(seek, new LinearLayout.LayoutParams(-1, ui.dp(32)));
+        LinearLayout times = ui.row(); times.setPadding(ui.dp(16), 0, ui.dp(16), 0);
+        elapsed = ui.text("0:00", 12, MainActivity.MUTED); elapsed.setFontFeatureSettings("tnum"); times.addView(elapsed, new LinearLayout.LayoutParams(0, -2, 1));
+        total = ui.text("", 12, MainActivity.MUTED); total.setFontFeatureSettings("tnum"); total.setGravity(Gravity.END); times.addView(total, new LinearLayout.LayoutParams(0, -2, 1));
+        player.addView(times);
+
+        chapters = ui.row(); chapters.setVisibility(View.GONE);
+        chapterPrevious = ui.icon("previous", "Previous chapter", () -> { PlaybackService p = player(); if (p != null) { p.skipChapter(false); setFollowing(true); } });
+        chapterNext = ui.icon("next", "Next chapter", () -> { PlaybackService p = player(); if (p != null) { p.skipChapter(true); setFollowing(true); } });
+        chapter = ui.text("", 13, MainActivity.INK); chapter.setGravity(Gravity.CENTER); chapter.setMaxLines(2); chapter.setEllipsize(TextUtils.TruncateAt.END);
+        chapter.setMinHeight(ui.dp(44)); chapter.setOnClickListener(v -> { if (player() != null) ui.showChapters(); });
+        chapters.addView(chapterPrevious); chapters.addView(chapter, new LinearLayout.LayoutParams(0, -2, 1)); chapters.addView(chapterNext);
+        player.addView(chapters, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout controls = ui.row(); controls.setGravity(Gravity.CENTER);
+        speed = ui.button("1×", () -> { if (player() != null) ui.showPlaybackSpeed(); }); speed.setSingleLine(true);
+        controls.addView(speed, new LinearLayout.LayoutParams(0, ui.dp(48), 1));
+        controls.addView(ui.icon("back", "Back 15 seconds", () -> { PlaybackService p = player(); if (p != null) { p.seek(p.position() - 15000); setFollowing(true); } }), new LinearLayout.LayoutParams(0, ui.dp(48), 1));
+        toggle = ui.icon("play", "Play", ui::togglePlayback);
+        GradientDrawable circle = new GradientDrawable(); circle.setShape(GradientDrawable.OVAL); circle.setColor(MainActivity.RED); toggle.setBackground(circle);
+        toggle.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(16));
+        LinearLayout.LayoutParams toggleLayout = new LinearLayout.LayoutParams(ui.dp(60), ui.dp(60)); toggleLayout.setMargins(ui.dp(8), 0, ui.dp(8), 0);
+        controls.addView(toggle, toggleLayout);
+        controls.addView(ui.icon("forward", "Forward 30 seconds", () -> { PlaybackService p = player(); if (p != null) { p.seek(p.position() + 30000); setFollowing(true); } }), new LinearLayout.LayoutParams(0, ui.dp(48), 1));
+        // Keeps play centred opposite the speed button.
+        controls.addView(new View(ui), new LinearLayout.LayoutParams(0, 1, 1));
+        player.addView(controls, new LinearLayout.LayoutParams(-1, ui.dp(68)));
+        sync = ui.text("", 11, MainActivity.MUTED); sync.setGravity(Gravity.CENTER); sync.setSingleLine(true); sync.setEllipsize(TextUtils.TruncateAt.END);
+        player.addView(sync, new LinearLayout.LayoutParams(-1, -2));
+        root.addView(player, new LinearLayout.LayoutParams(-1, -2));
 
         // Dragging the text is reading ahead or back: stop following until asked.
         final int slop = ViewConfiguration.get(ui).getScaledTouchSlop();
@@ -170,10 +208,27 @@ final class ReadAlongScreen {
         boolean playing = p != null && (p.playing() || p.playRequested());
         toggle.setImageDrawable(new Glyph(playing ? "pause" : "play", Color.WHITE)); toggle.setContentDescription(playing ? "Pause" : "Play");
         toggle.setEnabled(p != null); toggle.setAlpha(p != null ? 1f : .4f);
+        seek.setEnabled(p != null && p.canSeek()); speed.setEnabled(p != null);
         if (p != null) {
-            progress.setMax(Math.max(1, p.duration())); progress.setProgress(p.position());
-            time.setText(p.error.isEmpty() ? MainActivity.clock(p.position()) + " / " + MainActivity.clock(p.duration()) : p.error);
-        } else time.setText(PlaybackService.current == null ? "Playback stopped" : "Another episode is playing");
+            if (!seeking) { seek.setMax(Math.max(1, p.duration())); seek.setProgress(p.position()); elapsed.setText(MainActivity.clock(p.position())); }
+            total.setText(MainActivity.clock(p.duration()));
+            String speedLabel = java.text.NumberFormat.getNumberInstance().format(p.speed) + "×";
+            speed.setText(speedLabel); speed.setContentDescription("Playback speed: " + speedLabel);
+            sync.setText(p.error.isEmpty() ? p.syncStatus : p.error); sync.setTextColor(p.error.isEmpty() ? MainActivity.MUTED : MainActivity.RED);
+            int index = p.chapterIndex();
+            chapters.setVisibility(index < 0 ? View.GONE : View.VISIBLE);
+            if (index >= 0) {
+                chapter.setText((index + 1) + "/" + p.chapterCount() + "  ·  " + p.chapter(index).title);
+                chapter.setContentDescription("Choose chapter. Chapter " + (index + 1) + " of " + p.chapterCount() + ". " + p.chapter(index).title);
+                boolean restart = p.position() > p.chapter(index).startMs + 3000L;
+                chapterPrevious.setEnabled(p.canSeek() && (index > 0 || restart)); chapterPrevious.setAlpha(chapterPrevious.isEnabled() ? 1f : .35f);
+                chapterPrevious.setContentDescription(restart ? "Restart chapter" : "Previous chapter");
+                chapterNext.setEnabled(p.canSeek() && index + 1 < p.chapterCount()); chapterNext.setAlpha(chapterNext.isEnabled() ? 1f : .35f);
+            }
+        } else {
+            sync.setText(PlaybackService.current == null ? "Playback stopped" : "Another episode is playing"); sync.setTextColor(MainActivity.MUTED);
+            chapters.setVisibility(View.GONE);
+        }
         if (sentences.isEmpty() || p == null) return;
         int position = p.position(), low = 0, high = sentences.size() - 1;
         while (low < high) { int middle = (low + high + 1) >>> 1; if (sentences.get(middle)[0] <= position + 50) low = middle; else high = middle - 1; }

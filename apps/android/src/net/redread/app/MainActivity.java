@@ -17,26 +17,20 @@ public final class MainActivity extends Activity {
     final ExecutorService io = Executors.newFixedThreadPool(3);
     private final Handler handler = new Handler();
     private LinearLayout root, list, playerBox;
-    private TextView status, playerTitle, time, miniSync, fullSync;
-    private Button miniSpeedButton, speedButton, chapterButton;
-    private LinearLayout chapterControls;
-    private ImageButton toggle, fullToggle, chapterPrevious, chapterNext;
+    private TextView status, playerTitle, miniSync;
+    private Button miniSpeedButton;
+    private ImageButton toggle;
     private AlertDialog chapterDialog;
     private PlaybackService chapterPlayer;
     private int chapterGeneration;
     Typeface bodyFont, headingFont;
-    private Dialog playerDialog;
-    private TextView fullTitle;
     private ProgressBar miniProgress;
     private EditText search;
-    private SeekBar seek;
-    private PlaybackService seekPlayer;
-    private int seekGeneration;
     private JSONArray articles = new JSONArray();
     String base = "";
     private String serverId = "", pendingShare = "", pendingTitle = "";
     private int connectionGeneration;
-    private boolean loading, seeking;
+    private boolean loading;
     private AlertDialog importDialog;
     private long lastRefresh;
     private final Runnable tick = new Runnable() { public void run() { updatePlayer(); if (System.currentTimeMillis() - lastRefresh > 15000 && !base.isEmpty()) refresh(); handler.postDelayed(this, 500); } };
@@ -66,7 +60,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume() { super.onResume(); handler.post(tick); }
     @Override protected void onPause() { handler.removeCallbacks(tick); super.onPause(); }
-    @Override protected void onDestroy() { if (chapterDialog != null) chapterDialog.dismiss(); if (playerDialog != null) playerDialog.dismiss(); io.shutdown(); super.onDestroy(); }
+    @Override protected void onDestroy() { if (chapterDialog != null) chapterDialog.dismiss(); io.shutdown(); super.onDestroy(); }
     int dp(int n) { return (int)(getResources().getDisplayMetrics().density * n + .5f); }
     LinearLayout column() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
     LinearLayout row() { LinearLayout l = new LinearLayout(this); l.setGravity(Gravity.CENTER_VERTICAL); return l; }
@@ -112,49 +106,12 @@ public final class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this); list = column(); scroll.addView(list); root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         playerBox = column(); playerBox.setPadding(dp(12), dp(8), dp(12), dp(8)); playerBox.setBackground(background(Color.WHITE)); playerBox.setVisibility(View.GONE);
         LinearLayout mini = row(); playerTitle = text("", 14, INK); bold(playerTitle); playerTitle.setMaxLines(2); playerTitle.setEllipsize(TextUtils.TruncateAt.END);
-        mini.addView(playerTitle, new LinearLayout.LayoutParams(0, dp(56), 1)); playerTitle.setOnClickListener(v -> showPlayer()); playerTitle.setContentDescription("Open player");
+        mini.addView(playerTitle, new LinearLayout.LayoutParams(0, dp(56), 1)); playerTitle.setOnClickListener(v -> openReader()); playerTitle.setContentDescription("Open player");
         miniSpeedButton = button("1×", this::showPlaybackSpeed); miniSpeedButton.setSingleLine(true); mini.addView(miniSpeedButton, new LinearLayout.LayoutParams(dp(56), dp(48)));
         mini.addView(icon("book", "Read along", this::openReader)); toggle = icon("play", "Play", this::togglePlayback); mini.addView(toggle); playerBox.addView(mini);
         miniProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal); miniProgress.setProgressTintList(android.content.res.ColorStateList.valueOf(RED)); playerBox.addView(miniProgress, new LinearLayout.LayoutParams(-1, dp(2)));
         miniSync = text("", 12, MUTED); playerBox.addView(miniSync);
         root.addView(playerBox);
-    }
-    private void showPlayer() {
-        PlaybackService p = PlaybackService.current; if (p == null) return;
-        if (playerDialog != null && playerDialog.isShowing()) return;
-        playerDialog = new Dialog(this); LinearLayout panel = column(); panel.setPadding(dp(24), dp(20), dp(24), dp(24)); panel.setBackgroundColor(BG);
-        LinearLayout heading = row(); TextView caption = text("Now playing", 14, MUTED); heading.addView(caption, new LinearLayout.LayoutParams(0, -2, 1)); heading.addView(icon("down", "Close player", () -> playerDialog.dismiss())); panel.addView(heading);
-        Artwork art = new Artwork(this, p.id, "redread", true); int width = getResources().getDisplayMetrics().widthPixels - dp(96); int size = Math.min(dp(280), width);
-        LinearLayout.LayoutParams artLayout = new LinearLayout.LayoutParams(size, size); artLayout.gravity = Gravity.CENTER_HORIZONTAL; artLayout.setMargins(0, dp(20), 0, dp(20)); panel.addView(art, artLayout);
-        fullTitle = text(p.title, 22, INK); bold(fullTitle); panel.addView(fullTitle);
-        Button read = button("Read along", () -> { playerDialog.dismiss(); openReader(); }); Glyph book = new Glyph("book", RED); book.setBounds(0, 0, dp(20), dp(20)); read.setCompoundDrawablesRelative(book, null, null, null);
-        read.setCompoundDrawablePadding(dp(8)); read.setGravity(Gravity.START | Gravity.CENTER_VERTICAL); panel.addView(read, new LinearLayout.LayoutParams(-2, dp(48)));
-        seek = new SeekBar(this); seek.setProgressTintList(android.content.res.ColorStateList.valueOf(RED)); seek.setThumbTintList(android.content.res.ColorStateList.valueOf(RED)); seek.setContentDescription("Playback position"); panel.addView(seek);
-        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar bar,int value,boolean user) {}
-            public void onStartTrackingTouch(SeekBar bar) {
-                seeking = true; seekPlayer = PlaybackService.current;
-                seekGeneration = seekPlayer == null ? -1 : seekPlayer.identityGeneration();
-            }
-            public void onStopTrackingTouch(SeekBar bar) {
-                PlaybackService p = PlaybackService.current;
-                if (p != null && p == seekPlayer && p.identityGeneration() == seekGeneration) p.seek(bar.getProgress());
-                seeking = false; seekPlayer = null;
-            }
-        });
-        time = text("", 12, MUTED); panel.addView(time);
-        fullSync = text("", 13, MUTED); panel.addView(fullSync);
-        LinearLayout controls = row(); controls.addView(button("−15 s", () -> { if (PlaybackService.current != null) PlaybackService.current.seek(PlaybackService.current.position()-15000); }), new LinearLayout.LayoutParams(0, dp(48), 1));
-        fullToggle = icon("play", "Play", this::togglePlayback); controls.addView(fullToggle, new LinearLayout.LayoutParams(0, dp(48), 1));
-        controls.addView(button("+30 s", () -> { if (PlaybackService.current != null) PlaybackService.current.seek(PlaybackService.current.position()+30000); }), new LinearLayout.LayoutParams(0, dp(48), 1));
-        speedButton = button("1×", this::showPlaybackSpeed); speedButton.setSingleLine(true); controls.addView(speedButton, new LinearLayout.LayoutParams(0, dp(48), 1)); panel.addView(controls);
-        chapterControls = row();
-        chapterPrevious = icon("previous", "Previous chapter", () -> { if (PlaybackService.current != null) PlaybackService.current.skipChapter(false); updatePlayer(); });
-        chapterNext = icon("next", "Next chapter", () -> { if (PlaybackService.current != null) PlaybackService.current.skipChapter(true); updatePlayer(); });
-        chapterButton = button("Chapters", this::showChapters); chapterButton.setGravity(Gravity.START | Gravity.CENTER_VERTICAL); chapterButton.setMaxLines(2); chapterButton.setEllipsize(TextUtils.TruncateAt.END);
-        chapterControls.addView(chapterPrevious); chapterControls.addView(chapterButton, new LinearLayout.LayoutParams(0, -2, 1)); chapterControls.addView(chapterNext); panel.addView(chapterControls);
-        ScrollView scroll = new ScrollView(this); scroll.addView(panel); playerDialog.setContentView(scroll); playerDialog.show();
-        playerDialog.getWindow().setLayout(-1, -2); playerDialog.getWindow().setGravity(Gravity.BOTTOM); updatePlayer();
     }
     /** Follow the episode that is playing right now. */
     void openReader() {
@@ -175,7 +132,7 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
         }).setNegativeButton("Cancel", null).show();
     }
-    private void showChapters() {
+    void showChapters() {
         final PlaybackService p = PlaybackService.current;
         if (p == null || p.chapterCount() == 0 || !p.canSeek() || chapterDialog != null && chapterDialog.isShowing()) return;
         final int generation = p.identityGeneration();
@@ -337,23 +294,5 @@ public final class MainActivity extends Activity {
         miniSpeedButton.setText(speedLabel); miniSpeedButton.setContentDescription("Playback speed: " + speedLabel); miniSpeedButton.setTooltipText(miniSpeedButton.getContentDescription());
         miniProgress.setMax(p.duration()); miniProgress.setProgress(p.position());
         miniSync.setText(p.syncStatus);
-        if (playerDialog != null && playerDialog.isShowing()) {
-            fullSync.setText(p.syncStatus);
-            fullTitle.setText(p.title); fullToggle.setImageDrawable(new Glyph(active ? "pause" : "play", RED)); fullToggle.setContentDescription(active ? "Pause" : "Play");
-            speedButton.setText(speedLabel); speedButton.setContentDescription("Playback speed: " + speedLabel); speedButton.setTooltipText(speedButton.getContentDescription());
-            if (!seeking) { seek.setMax(p.duration()); seek.setProgress(p.position()); }
-            time.setText(p.error.isEmpty() ? clock(p.position()) + " / " + clock(p.duration()) : p.error);
-            int index = p.chapterIndex();
-            chapterControls.setVisibility(index < 0 ? View.GONE : View.VISIBLE);
-            if (index >= 0) {
-                chapterButton.setText("Chapters · " + (index + 1) + "/" + p.chapterCount() + "\n" + p.chapter(index).title);
-                chapterButton.setContentDescription("Choose chapter. Chapter " + (index + 1) + " of " + p.chapterCount() + ". " + p.chapter(index).title);
-                chapterButton.setEnabled(p.canSeek());
-                boolean restart = p.position() > p.chapter(index).startMs + 3000L;
-                chapterPrevious.setEnabled(p.canSeek() && (index > 0 || restart)); chapterPrevious.setAlpha(chapterPrevious.isEnabled() ? 1f : .35f);
-                chapterPrevious.setContentDescription(restart ? "Restart chapter" : "Previous chapter"); chapterPrevious.setTooltipText(chapterPrevious.getContentDescription());
-                chapterNext.setEnabled(p.canSeek() && index + 1 < p.chapterCount()); chapterNext.setAlpha(chapterNext.isEnabled() ? 1f : .35f);
-            }
-        }
     }
 }
