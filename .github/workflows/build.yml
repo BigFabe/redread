@@ -29,6 +29,71 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
 
+  extension:
+    name: Browser extension
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+      AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Build Chrome and Firefox packages
+        env:
+          REF: ${{ github.ref }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$REF" == refs/tags/v* ]]; then export REDREAD_VERSION="${TAG#v}"; fi
+          npm run extension:build
+          npm run lint:firefox -w @redread/extension
+      # Optional: with AMO API credentials, Mozilla signs an unlisted .xpi that
+      # Firefox installs permanently. Without them only the unsigned ZIP is published.
+      - name: Sign Firefox add-on
+        if: startsWith(github.ref, 'refs/tags/v') && env.AMO_JWT_ISSUER != ''
+        working-directory: apps/extension
+        run: |
+          npx web-ext sign --source-dir dist/firefox --artifacts-dir web-ext-artifacts --channel unlisted \
+            --api-key "$AMO_JWT_ISSUER" --api-secret "$AMO_JWT_SECRET"
+      - name: Upload extension packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: redread-extension-${{ github.run_number }}
+          path: |
+            apps/extension/artifacts/*.zip
+            apps/extension/web-ext-artifacts/*.xpi
+          if-no-files-found: error
+          retention-days: 14
+      - name: Attach extension to GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          files=()
+          for browser in chrome firefox; do
+            cp "apps/extension/artifacts/redread-$browser.zip" "redread-extension-$browser-$TAG.zip"
+            files+=("redread-extension-$browser-$TAG.zip")
+          done
+          for xpi in apps/extension/web-ext-artifacts/*.xpi; do
+            [ -e "$xpi" ] || continue
+            cp "$xpi" "redread-extension-firefox-$TAG.xpi"; files+=("redread-extension-firefox-$TAG.xpi")
+          done
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --title "redread ${TAG#v}" --generate-notes \
+              || gh release view "$TAG" >/dev/null
+          fi
+          gh release upload "$TAG" "${files[@]}" --clobber
+
   android:
     name: Android APK
     runs-on: ubuntu-24.04

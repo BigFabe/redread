@@ -7,7 +7,10 @@ import {createRequire} from 'node:module';
 import {execFileSync} from 'node:child_process';
 const root=fileURLToPath(new URL('.',import.meta.url));
 const require=createRequire(import.meta.url);
-const manifest={manifest_version:3,name:'redread – Articles to listen to',version:'0.1.0',description:'Send the current article to your own redread server and listen to it as a podcast.',permissions:['activeTab','scripting','storage'],optional_host_permissions:['http://*/*','https://*/*'],action:{default_popup:'popup.html',default_title:'Listen with redread',default_icon:{16:'icons/16.png',32:'icons/32.png'}},icons:{16:'icons/16.png',32:'icons/32.png',48:'icons/48.png',128:'icons/128.png'}};
+// Release builds take the version from the Git tag (v1.2.3 → 1.2.3).
+const version=process.env.REDREAD_VERSION||JSON.parse(await readFile(join(root,'package.json'),'utf8')).version;
+if(!/^\d+(\.\d+){0,3}$/.test(version))throw new Error(`Invalid extension version: ${version}`);
+const manifest={manifest_version:3,name:'redread – Articles to listen to',version,description:'Send the current article to your own redread server and listen to it as a podcast.',permissions:['activeTab','contextMenus','scripting','storage'],commands:{'send-article':{suggested_key:{default:'Alt+Shift+R'},description:'Send the current article, or the selected text, to redread'}},optional_host_permissions:['http://*/*','https://*/*'],action:{default_popup:'popup.html',default_title:'Listen with redread',default_icon:{16:'icons/16.png',32:'icons/32.png'}},icons:{16:'icons/16.png',32:'icons/32.png',48:'icons/48.png',128:'icons/128.png'}};
 await mkdir(join(root,'artifacts'),{recursive:true});
 for(const browser of ['chrome','firefox']){
   const outdir=join(root,'dist',browser);

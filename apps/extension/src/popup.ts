@@ -40,10 +40,12 @@ async function refresh() {
   title.textContent=tab?.title||'Current page';
   if(!tabId||!/^https?:\/\//.test(url)){source.textContent='Not an article page';status.textContent='';return;}
   source.textContent=new URL(url).hostname;
-  status.textContent='The article text will only be read when you send it.';
+  status.textContent='The text is read from this tab only when you send it. To send only part of the page, select that text first.';
   try{
     const voices=await message<{name:string;voice:string}[]>({type:'voices'});
     for(const item of voices)voice.add(new Option(item.name,item.voice));
+    const stored=(await ext.storage.local.get('voice')).voice;
+    if(typeof stored==='string'&&voices.some(item=>item.voice===stored))voice.value=stored;
     voiceField.hidden=!voices.length;
   }catch{status.textContent='Voices could not be loaded. Open the extension again or send using the default voice.';}
   submit.disabled=false;
@@ -77,7 +79,7 @@ logout.addEventListener('click',async()=>{
     const permissions=await ext.permissions.getAll();
     if(permissions.origins?.length)await ext.permissions.remove({origins:permissions.origins});
     const stored=await ext.storage.local.get(null);
-    await ext.storage.local.remove(Object.keys(stored).filter(key=>key==='serverUrl'||key.startsWith('submission:')));
+    await ext.storage.local.remove(Object.keys(stored).filter(key=>key==='serverUrl'||key==='voice'||key.startsWith('submission:')));
     connectionStatus.textContent='';connectionStatus.className='status';
     await refresh();
   }catch(error){connectionStatus.textContent=(error as Error).message;connectionStatus.className='status error';}
@@ -86,6 +88,8 @@ logout.addEventListener('click',async()=>{
 submit.addEventListener('click',async()=>{
   if(!base){showConnection(true);return;}
   if(tabId===undefined)return;
+  // Context menu and keyboard shortcut reuse the last chosen voice.
+  await ext.storage.local.set({voice:voice.value});
   submit.disabled=true;voice.disabled=true;submit.textContent='Sending…';status.textContent='Reading and sending article…';status.className='status sending';
   try{show(await message<Submission>({type:'submit',tabId,voice:voice.value}));}
   catch(error){status.textContent=(error as Error).message;status.className='status error';submit.disabled=false;voice.disabled=false;submit.textContent='Try again';}

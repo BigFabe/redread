@@ -21,7 +21,7 @@ Open http://127.0.0.1:3210 and enter your LLM and TTS providers under **Settings
 
 - **Podcast apps:** subscribe to `http://<your-server>:3210/feed.xml`
 - **Android:** APK in [releases](https://github.com/BigFabe/redread/releases), see [apps/android](apps/android/README.md)
-- **Browser extension:** see [apps/extension](apps/extension/README.md)
+- **Browser extension (Chrome/Firefox):** ZIP in [releases](https://github.com/BigFabe/redread/releases), see [apps/extension](apps/extension/README.md)
 
 ## Screenshots
 

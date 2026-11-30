@@ -1,6 +1,9 @@
 export const ext: typeof chrome = (globalThis as typeof globalThis & {browser?: typeof chrome}).browser ?? chrome;
-export type Capture = {title: string; url: string; text: string};
-export type Submission = {url:string; state:'sending'|'saved'|'error'; title:string; message:string; serverUrl:string; articleId?:string; updatedAt:number};
+export type Capture = {title: string; url: string; text?: string; selection: string; error?: string};
+/** auto: selection if one exists, else the article. */
+export type Mode = 'auto'|'article'|'selection';
+export const MIN_SELECTION = 200;
+export type Submission = {url:string; state:'sending'|'saved'|'error'; title:string; message:string; serverUrl:string; source?:'article'|'selection'; articleId?:string; updatedAt:number};
 export type Reply<T> = {ok:true; data:T} | {ok:false; error:string};
 export function normalizeServerUrl(value:string) {
   let url:URL;
