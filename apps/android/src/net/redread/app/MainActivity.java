@@ -191,7 +191,7 @@ public final class MainActivity extends Activity {
     }
     private void serverDialog() {
         LinearLayout content = column(); content.setPadding(dp(24), dp(8), dp(24), 0);
-        content.addView(text("The address of your Redread web app. Your phone must be connected to Tailscale when you are away from home.", 15, MUTED));
+        content.addView(text("The address of your Redread web app. Your phone must be able to reach it, for example through your VPN when you are away from home.", 15, MUTED));
         EditText address = input("https://your-redread-server"); address.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI); address.setText(base); content.addView(address);
         TextView feedback = text("", 13, RED); content.addView(feedback);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Connect to Redread").setView(content).setNegativeButton("Cancel", null).setPositiveButton("Connect", null).create();
@@ -210,7 +210,7 @@ public final class MainActivity extends Activity {
             } catch (Exception e) { runOnUiThread(() -> { if (!isDestroyed() && dialog.isShowing()) { dialog.getButton(-1).setEnabled(true); feedback.setText(connectionError(e)); } }); } });
         })); dialog.show();
     }
-    private String connectionError(Exception e) { return "Connection failed. Check the server and Tailscale.\n" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()); }
+    private String connectionError(Exception e) { return "Connection failed. Check the server address and your network or VPN connection.\n" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()); }
     private void stopPlayback() {
         PlaybackService p = PlaybackService.current;
         if (p != null) p.stopPlayback();

@@ -1,22 +1,27 @@
+# redread: web app + worker in one container.
+#
+#   docker compose up -d            # pull the prebuilt image (falls back to a local build)
+#   docker compose up -d --build    # build from this checkout
+#
+# Configuration comes from `.env` (optional, see .env.example) and the web app settings.
+# Machine-specific additions (reverse-proxy networks, labels, other ports) belong in an
+# untracked `compose.override.yaml`, which Docker Compose merges automatically.
 services:
   redread:
+    image: ${REDREAD_IMAGE:-ghcr.io/bigfabe/redread:latest}
     build: .
-    image: redread:local
-    container_name: redread
-    networks:
-      - default
-      - lsio
-    env_file: .env
-    environment:
-      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:3210}
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      # Loopback only by default. Put a reverse proxy, VPN, or Tailscale Serve in front of it,
+      # or set REDREAD_BIND=0.0.0.0 on a trusted network. The app has no authentication.
+      - "${REDREAD_BIND:-127.0.0.1}:${REDREAD_PORT:-3210}:3210"
     volumes:
       - redread-data:/data
     # The worker finishes running articles on shutdown; unfinished jobs resume after restart.
     stop_grace_period: 30s
     restart: unless-stopped
+
 volumes:
   redread-data:
-
-networks:
-  lsio:
-    external: true

@@ -6,7 +6,7 @@ async function request(base:string,path:string,body?:object) {
   let response:Response;
   try {
     response=await fetch(`${base}${path}`,{method:body?'POST':'GET',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(25000),headers:body?{'Content-Type':'application/json','X-Redread-Extension':'1'}:{},body:body?JSON.stringify(body):undefined});
-  }catch{throw new Error('The server is unreachable or timed out. Check Tailscale and the server address. Before sending again, check your library.');}
+  }catch{throw new Error('The server is unreachable or timed out. Check your network or VPN connection and the server address. Before sending again, check your library.');}
   let data;
   try{data=await response.json();}catch{throw new Error(`No redread response (HTTP ${response.status}). Check the server address.`);}
   if(!response.ok)throw new Error(typeof data.error==='string'?data.error:`Server error: HTTP ${response.status}`);

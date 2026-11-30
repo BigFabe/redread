@@ -25,7 +25,7 @@ The APK and local development key are stored in the ignored `build/` directory. 
 
 GitHub Actions can build the APK without a local SDK: run `gh workflow run build.yml --ref main` and download `redread-android-<run number>` from the run's artifacts. CI uses JDK 17, Android platform 35, and Build Tools 36.0.0, and also builds/typechecks the web app. Each CI run generates a fresh development signing key; these APKs are not compatible with in-place updates of an app signed by a different key. Use the retained local key for updates that must preserve installed app data.
 
-On first launch, enter the web app address available in the Tailnet under “Server.” Tailscale must be active on the device. HTTP is supported for private Tailnet endpoints. The app contains neither a hard-coded server nor API keys, and it does not bypass server access rules.
+On first launch, enter the address of your redread web app under “Server.” The device must be able to reach it, for example over your LAN or a VPN such as Tailscale. HTTP is supported for private endpoints. The app contains neither a hard-coded server nor API keys, and it does not bypass server access rules.
 
 If Xiaomi/HyperOS reports `INSTALL_FAILED_USER_RESTRICTED`, enable “Install via USB” in Developer options and confirm the installation dialog on the unlocked device.
 

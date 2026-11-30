@@ -30,7 +30,7 @@ After a local build, the packages are also available from your redread server at
 
 1. Open the extension. The server-address field appears directly in the popup.
 2. Enter the server address: `http://your-host:3210`.
-3. Select **Save & connect** and confirm access to the server. Tailscale must be connected. After a successful check, the article view appears in the same popup.
+3. Select **Save & connect** and confirm access to the server. The browser must be able to reach the server (LAN, VPN, etc.). After a successful check, the article view appears in the same popup.
 4. Open an article → select the redread icon → optionally choose a **Voice** → select **Make article listenable**. The list is loaded from “Custom voices” in the web app settings. Without a selection, the language mapping and default voice apply.
 5. The extension sends the title, source URL, and text extracted from the open page with Mozilla Readability. The server starts LLM/TTS processing automatically.
 6. **Open article in redread** goes directly to the article view. If models are missing, a draft is saved instead and the popup explains this.
