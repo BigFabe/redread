@@ -4,12 +4,7 @@ Shared TypeScript codebase with separate Manifest V3 builds for **Chrome/Chromiu
 
 ## Installation
 
-Packages from the latest GitHub release:
-
-- [Download for Chrome](https://github.com/BigFabe/redread/releases/latest/download/redread-chrome.zip)
-- [Download for Firefox](https://github.com/BigFabe/redread/releases/latest/download/redread-firefox.zip)
-
-After a local build, the packages are also available from your redread server at `/extensions/redread-chrome.zip` and `/extensions/redread-firefox.zip`.
+Build the extension first (see [Development](#development)). The packages are then also available from your redread server at `/extensions/redread-chrome.zip` and `/extensions/redread-firefox.zip`.
 
 ### Chrome / Brave
 
