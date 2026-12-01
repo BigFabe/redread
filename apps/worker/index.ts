@@ -17,7 +17,7 @@ const summaries = (async () => {
     const article = s.llmModel ? nextUnsummarized(summaryFailures) : undefined;
     if (!article) { await new Promise(resolve => setTimeout(resolve, 2000)); continue; }
     try {
-      const summary = await summarizeArticle(s, article.original);
+      const summary = await summarizeArticle(s, article.original, undefined, article.language);
       if (getArticle(article.id)?.summary === '') patchArticle(article.id, {summary});
     } catch (error) {
       summaryFailures.add(article.id);

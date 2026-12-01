@@ -37,7 +37,7 @@ async function chunks(dir: string, article: Article) {
     if (parts.length !== files.length || parts.some((part, index) => `audio-${audioChunkHash(recipe, part.text)}.mp3` !== files[index])) continue;
     if (files.some(file => !existsSync(join(dir, file!)))) return;
     const durations = await Promise.all(files.map(file => audioDuration(join(dir, file!))));
-    return parts.map((part, index) => ({section: part.section, text: part.text, duration: durations[index]}));
+    return parts.map((part, index) => ({duration: durations[index], pieces: [{section: part.section, text: part.text}]}));
   }
 }
 

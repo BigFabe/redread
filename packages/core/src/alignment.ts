@@ -203,28 +203,31 @@ const round = (value: number) => Math.round(value * 1000) / 1000;
 /**
  * Build read-along timing for one episode.
  *
- * `chunks` are the TTS inputs in episode order with their measured durations
- * (`section` indexes `sections`). Without them, chapter start times anchor
- * each section; without chapters, the whole episode is one span.
+ * `chunks` are the TTS inputs in episode order with their measured durations.
+ * Each consists of pieces of consecutive sections (`section` indexes
+ * `sections`). Without chunks, chapter start times anchor each section;
+ * without chapters, the whole episode is one span.
  */
 export function buildReadAlong(input: {
   audioId: string; sections: SpeechSection[]; language: string; duration: number; silences: Silence[];
-  chunks?: {section: number; text: string; duration: number}[];
+  chunks?: {duration: number; pieces: {section: number; text: string}[]}[];
   chapters?: {startTime: number}[];
 }): ReadAlong {
   const {sections, duration, silences} = input;
   let chunks = input.chunks;
   const cuts: number[][] = sections.map(() => []);
-  // Locate each chunk inside its section text (chunks are trimmed substrings).
-  const chunkOffsets: {section: number; offset: number}[] = [];
+  // Locate each piece inside its section text (pieces are trimmed substrings).
+  const chunkOffsets: {section: number; offset: number; chunk: number}[] = [];
   if (chunks) {
     const cursor = sections.map(() => 0);
-    for (const chunk of chunks) {
-      const offset = sections[chunk.section]?.text.indexOf(chunk.text, cursor[chunk.section]) ?? -1;
-      if (offset < 0) { chunks = undefined; break; }
-      cuts[chunk.section].push(offset);
-      chunkOffsets.push({section: chunk.section, offset});
-      cursor[chunk.section] = offset + chunk.text.length;
+    located: for (const [index, chunk] of chunks.entries()) {
+      for (const piece of chunk.pieces) {
+        const offset = sections[piece.section]?.text.indexOf(piece.text, cursor[piece.section]) ?? -1;
+        if (offset < 0) { chunks = undefined; break located; }
+        cuts[piece.section].push(offset);
+        chunkOffsets.push({section: piece.section, offset, chunk: index});
+        cursor[piece.section] = offset + piece.text.length;
+      }
     }
   }
   const {blocks, units: all} = units(sections, input.language, chunks ? cuts : []);
@@ -237,9 +240,9 @@ export function buildReadAlong(input: {
     const position = (unit: Unit) => {
       // The chunk a unit belongs to is the last one starting at or before it.
       let found = 0;
-      chunkOffsets.forEach((chunk, index) => {
-        if (chunk.section < unit.section || (chunk.section === unit.section && chunk.offset <= unit.offset)) found = index;
-      });
+      for (const piece of chunkOffsets) {
+        if (piece.section < unit.section || (piece.section === unit.section && piece.offset <= unit.offset)) found = piece.chunk;
+      }
       return found;
     };
     chunks.forEach(chunk => {

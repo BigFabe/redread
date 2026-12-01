@@ -104,9 +104,9 @@ export function getArticle(id: string): Article | undefined {
   const article = db.prepare('SELECT * FROM articles WHERE id=?').get(id) as unknown as Article | undefined;
   return article ? present(article) : undefined;
 }
-/** Newest article that still needs a library summary, skipping IDs that already failed in this process. */
+/** Newest article that still needs a library summary, skipping IDs that already failed in this process. Articles being processed wait for their detected language. */
 export function nextUnsummarized(skip: Set<string>): Article | undefined {
-  const rows = db.prepare("SELECT id FROM articles WHERE summary='' AND status NOT IN ('draft','cancelled') AND original<>'' ORDER BY createdAt DESC").all() as {id:string}[];
+  const rows = db.prepare("SELECT id FROM articles WHERE summary='' AND status NOT IN ('draft','cancelled') AND original<>'' AND (language<>'' OR status NOT IN ('queued','preparing')) ORDER BY createdAt DESC").all() as {id:string}[];
   const row = rows.find(row => !skip.has(row.id));
   return row ? getArticle(row.id) : undefined;
 }
@@ -256,7 +256,7 @@ export function reprocessArticle(id: string, voice?:string, mode:ReprocessMode='
     mkdirSync(archive, {recursive:true, mode:0o700});
     writeFileSync(join(archive,'article.json'), JSON.stringify(article), {mode:0o600});
     for (const name of readdirSync(dir)) {
-      if (!/^(?:text-[a-f0-9]+\.txt|audio-[a-f0-9]+\.mp3(?:\.tmp)?|script\.txt|episode(?:\.tmp)?\.mp3|concat\.txt|chapters\.ffmeta|read-along\.json|live\.json|live-script\.txt)$/.test(name)) continue;
+      if (!/^(?:text-[a-f0-9]+\.txt|audio-[a-f0-9]+\.mp3(?:\.tmp)?|script\.txt|(?:episode|speech)(?:\.tmp)?\.mp3|concat\.txt|chapters\.ffmeta|read-along\.json|live\.json|live-script\.txt)$/.test(name)) continue;
       renameSync(join(dir,name),join(archive,name)); moved.push(name);
     }
     const result = patchArticle(id, {...(voice!==undefined?{voice}:{}),script:mode==='audio'?article.script:'',language:mode==='audio'?article.language:'',status:'queued',error:'',progress:mode==='audio'?'Recreating audio':'Recreating text and audio',recipe:'',publishedAt:'',duration:0,audioBytes:0,audioId:''});
