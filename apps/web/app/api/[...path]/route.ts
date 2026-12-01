@@ -13,7 +13,7 @@ import { extractArticle } from '@redread/core/extract';
 import { readAlong } from '@redread/core/read-along';
 import { thumbnailFile } from '@redread/core/thumbnail';
 import { extensionOrigin, extensionImport } from '@redread/core/extension-access';
-import { readLiveAudio, streamableMp3 } from '@redread/core/live-audio';
+import { readLiveAudio, readLiveScript, streamableMp3 } from '@redread/core/live-audio';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -225,7 +225,7 @@ async function handleRequest(req: Request, context: Context) {
       const {voice,mode}=z.object({voice:z.string().trim().max(200).optional(),mode:z.enum(['audio','all']).default('all')}).parse(body?JSON.parse(body):{});
       return json(action==='process'?queueArticle(id,voice):reprocessArticle(id,voice,mode));
     }
-    if (!action && req.method === 'GET') return json({...article,liveAudio:liveAudio(article)});
+    if (!action && req.method === 'GET') return json({...article,liveAudio:liveAudio(article),...(generating(article)&&!article.script?{liveScript:readLiveScript(articleDir(id))}:{})});
     if (!action && req.method === 'PATCH') {
       const patch=z.object({title:z.string().trim().min(1).max(500).optional(),script:z.string().trim().min(1).max(250000).optional()}).refine(value=>value.title!==undefined||value.script!==undefined,{message:'Provide a title or listening version.'}).parse(await req.json());
       if (patch.script!==undefined && (busy(article.status) || article.status === 'ready')) return json({error:'Only drafts and failed articles can be edited.'},409);

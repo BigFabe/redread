@@ -13,6 +13,8 @@ export interface Article {
   chapters: AudioChapter[];
   /** Set by the API while processing: the first finished audio can already be streamed. */
   liveAudio?: boolean;
+  /** Set by the API while the listening version is being written: its finished beginning. */
+  liveScript?: string;
 }
 export type ReprocessMode = 'audio' | 'all';
 export type AudioVersion = Pick<Article, 'publishedAt' | 'duration' | 'audioBytes' | 'voice' | 'audioId' | 'chapters'> & {versionId: string};

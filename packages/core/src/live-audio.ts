@@ -59,3 +59,20 @@ export function streamableMp3(bytes: Uint8Array): Uint8Array {
   }
   return bytes.subarray(Math.min(start, end), end);
 }
+
+/**
+ * The listening version while it is still being written: the finished LLM
+ * excerpts that form a gapless prefix of the script, so readers can follow it
+ * grow. Removed once the final script is stored.
+ */
+const liveScriptFile = (dir: string) => join(dir, 'live-script.txt');
+export function writeLiveScript(dir: string, text: string) {
+  writeFileSync(liveScriptFile(dir) + '.tmp', text, {mode: 0o600});
+  renameSync(liveScriptFile(dir) + '.tmp', liveScriptFile(dir));
+}
+export function clearLiveScript(dir: string) {
+  rmSync(liveScriptFile(dir), {force: true});
+}
+export function readLiveScript(dir: string): string {
+  try { return readFileSync(liveScriptFile(dir), 'utf8'); } catch { return ''; }
+}

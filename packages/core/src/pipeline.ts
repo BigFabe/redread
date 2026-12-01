@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Article, AudioChapter, Settings } from './types';
 import { articleDir, patchArticle, settings } from './db';
 import { createLimiter } from './concurrency';
-import { clearLiveAudio, writeLiveAudio } from './live-audio';
+import { clearLiveAudio, clearLiveScript, writeLiveAudio, writeLiveScript } from './live-audio';
 import { languagePrompt, parseDetectedLanguage, voiceForLanguage } from './language';
 import { normalizeArticleText } from './text';
 import { chapterPrompt, chapterSections, chapterMetadata } from './chapters';
@@ -142,7 +142,7 @@ export async function audioDuration(file: string, signal?: AbortSignal) {
   return duration;
 }
 export async function processArticle(article: Article, signal?: AbortSignal) {
-  const update = (patch: Partial<Omit<Article, 'id' | 'chapters' | 'liveAudio'>>) => {
+  const update = (patch: Partial<Omit<Article, 'id' | 'chapters' | 'liveAudio' | 'liveScript'>>) => {
     signal?.throwIfAborted();
     return patchArticle(article.id, patch, true);
   };
@@ -151,6 +151,7 @@ export async function processArticle(article: Article, signal?: AbortSignal) {
   const sessionId = randomUUID();
   const dir = articleDir(article.id);
   clearLiveAudio(dir);
+  clearLiveScript(dir);
   // Language detection, the listening version and TTS overlap: every excerpt
   // is spoken as soon as its text exists. After the first failure, remaining
   // work is aborted and running work drained before the failure is reported.
@@ -206,10 +207,25 @@ export async function processArticle(article: Article, signal?: AbortSignal) {
     ? `Audio · ${audioDone} of ${audioKnown} sections complete`
     : `Listening version · ${textDone} of ${blocks.length} sections complete · Audio · ${audioDone} ready`});
   report();
-  const scriptJob = track(Promise.all(blocks.map(block => block.then(text => { textDone++; if (!textComplete) report(); return text; }))).then(texts => {
+  // Readers see the listening version grow excerpt by excerpt, in order.
+  const finished: (string | undefined)[] = blocks.map(() => undefined);
+  let shown = 0;
+  const showScript = () => {
+    let prefix = 0;
+    while (prefix < finished.length && finished[prefix] !== undefined) prefix++;
+    if (prefix === shown || textComplete) return;
+    shown = prefix;
+    writeLiveScript(dir, finished.slice(0, prefix).filter(text => text!.trim()).join('\n\n'));
+  };
+  const scriptJob = track(Promise.all(blocks.map((block, index) => block.then(text => {
+    textDone++; finished[index] = text;
+    if (!textComplete) { if (!article.script) showScript(); report(); }
+    return text;
+  }))).then(texts => {
     const script = article.script || texts.filter(text => text.trim()).join('\n\n');
     textComplete = true;
     update({...(article.script ? {} : {script}), status: 'speaking'});
+    clearLiveScript(dir);
     report();
     return script;
   }));
