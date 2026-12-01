@@ -19,9 +19,12 @@ import { type Article, type AudioVersion, type PlayableArticle, type ReprocessMo
 type CardArticle = Omit<Article,'original'|'script'|'recipe'> & {excerpt:string;wordCount:number;hasScript:boolean};
 type View = 'library'|'settings'|'reader';
 const statusLabels: Record<Status,string> = {draft:'Draft',queued:'Queued',preparing:'Preparing text',speaking:'Creating audio',cancelling:'Stopping processing',cancelled:'Cancelled',ready:'Ready to listen',failed:'Failed'};
-/** Asks once, from a user action, so finished articles can be announced while the tab is in the background. */
-function requestNotifications() {
-  try { if('Notification' in window&&Notification.permission==='default')void Notification.requestPermission(); } catch { /* Unsupported */ }
+// System notifications are a per-browser choice (like the permission they
+// need), so they live in localStorage rather than in the server settings.
+const notificationKey='redread-notifications';
+const notificationsSupported=()=>{try {return 'Notification' in window&&window.isSecureContext;} catch {return false;}};
+function notificationsEnabled() {
+  try {return notificationsSupported()&&Notification.permission==='granted'&&localStorage.getItem(notificationKey)==='on';} catch {return false;}
 }
 async function api<T>(path:string, method='GET', body?:unknown):Promise<T> {
   const response=await fetch(`/api/${path}`, {method,headers:method==='GET'?{}:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
@@ -96,7 +99,7 @@ export default function Home() {
     const message=article.status==='ready'?`“${article.title}” is ready to listen.`:`“${article.title}” could not be processed.`;
     setNotice(message);
     try {
-      if(!('Notification' in window)||Notification.permission!=='granted'||document.visibilityState==='visible')return;
+      if(!notificationsEnabled()||document.visibilityState==='visible')return;
       const notification=new Notification(article.status==='ready'?'Ready to listen':'Processing failed',{body:article.title,icon:'/logo.png',tag:`redread-${article.id}`});
       notification.onclick=()=>{window.focus();setView('library');void openArticle(article.id);notification.close();};
     } catch { /* Some browsers only allow notifications from a service worker. */ }
@@ -104,7 +107,6 @@ export default function Home() {
   async function importArticle(e:FormEvent) {
     e.preventDefault();
     if(importLock.current)return;
-    if(configured)requestNotifications();
     importLock.current=true;setImportPending(true);setImportError('');
     try {
       if(importMode==='file'&&!importFile)throw new Error('Please choose a file first.');
@@ -276,7 +278,7 @@ function ArticleModal({initial,voices,configured,onClose,onChange,onPlay,onSetti
     <div className="detail-text" role="tabpanel">
       {tab==='original'?<Markdown text={article.original}/>
         :article.script?(editable?<div className="script-edit"><textarea className="script-editor" aria-label="Edit listening version" value={draft} onChange={e=>setDraft(e.target.value)}/><button className="button secondary" disabled={pending||draft===article.script||!draft.trim()} onClick={()=>void action('save')}>Save listening version</button></div>:<ReaderText text={article.script}/>)
-        :busy(article.status)?<div className="live-script" aria-live="polite">{article.liveScript&&<ReaderText text={article.liveScript}/>}<p className="processing"><LoaderCircle size={16} className="spin"/>{article.liveScript?'More of the listening version is on its way…':'The listening version is being written. It appears here section by section.'}</p></div>
+        :busy(article.status)?<div className="live-script" aria-busy="true">{article.liveScript&&<ReaderText text={article.liveScript}/>}<div className="script-pending" role="status" aria-label="Writing the listening version"><i/><i/><i/></div></div>
         :<div className="empty-state compact"><AudioLines size={28}/><h3>No listening version yet.</h3></div>}
     </div>
   </div></Modal>{generation&&<GenerationModal article={article} voices={voices} intent={generation} onClose={()=>setGeneration(null)} onComplete={next=>{setArticle(next);setDraft(next.script);if(generation==='reprocess')onReprocess();setGeneration(null);onChange();}}/>}</>;
@@ -287,7 +289,6 @@ function GenerationModal({article,voices,intent,onClose,onComplete}:{article:Art
   const [pending,setPending]=useState(false);const [error,setError]=useState('');
   async function submit(event:FormEvent) {
     event.preventDefault();if(pending)return;
-    requestNotifications();
     setPending(true);setError('');
     try{onComplete(await api<Article>(`articles/${article.id}/${intent}`,'POST',{voice,mode}));}
     catch(e){setError((e as Error).message);setPending(false);}
@@ -305,19 +306,23 @@ function GenerationModal({article,voices,intent,onClose,onComplete}:{article:Art
     </form>
   </Modal>;
 }
-/** Browser permission only: kept per device, so it is not a server setting. */
+/** Off until switched on; the browser asks for permission only then. */
 function NotificationSetting() {
-  const [permission,setPermission]=useState<NotificationPermission|'unsupported'|null>(null);
-  useEffect(()=>{try {setPermission('Notification' in window&&window.isSecureContext?Notification.permission:'unsupported');} catch {setPermission('unsupported');}},[]);
-  if(!permission)return null;
-  const hint=permission==='granted'?'This browser announces finished articles while redread is in the background.'
-    :permission==='denied'?'Notifications are blocked for this site. Allow them in the browser’s site settings.'
-    :permission==='unsupported'?'This browser does not support notifications here (they need HTTPS). Finished articles are still announced inside the app.'
-    :'Get a system notification when an article is ready, even while redread is in the background.';
-  return <div className="notification-setting"><span>Notifications</span>
-    {permission==='default'&&<button type="button" className="button secondary" onClick={()=>void Notification.requestPermission().then(setPermission)}>Enable notifications</button>}
-    {permission==='granted'&&<span className="notification-state"><Check size={14}/>Enabled</span>}
-    <small>{hint}</small></div>;
+  const [state,setState]=useState<{on:boolean;permission:NotificationPermission|'unsupported'}|null>(null);
+  const [pending,setPending]=useState(false);
+  useEffect(()=>{setState({on:notificationsEnabled(),permission:notificationsSupported()?Notification.permission:'unsupported'});},[]);
+  if(!state)return null;
+  async function toggle(on:boolean) {
+    let permission=state!.permission;
+    if(on&&permission==='default'){setPending(true);try {permission=await Notification.requestPermission();} finally {setPending(false);}}
+    const enabled=on&&permission==='granted';
+    try {localStorage.setItem(notificationKey,enabled?'on':'off');} catch { /* Private mode */ }
+    setState({on:enabled,permission});
+  }
+  const hint=state.permission==='unsupported'?'Not available here: browsers only allow notifications over HTTPS.'
+    :state.permission==='denied'?'Blocked for this site. Allow notifications in your browser’s site settings, then switch this on.'
+    :'A system notification when an article is ready or fails while redread is in the background. Applies to this browser only.';
+  return <label className="checkbox-row"><input type="checkbox" checked={state.on} disabled={pending||state.permission==='unsupported'||state.permission==='denied'} onChange={e=>void toggle(e.target.checked)}/><span>Notify when articles are ready<small>{hint}</small></span></label>;
 }
 function ApiTestButton({provider,disabled}:{provider:'llm'|'tts';disabled:boolean}) {
   const [pending,setPending]=useState(false);

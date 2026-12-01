@@ -379,6 +379,6 @@ a:is(.button,.icon-button){transition:background-color 150ms ease,color 150ms ea
 .md-table :is(th,td){padding:8px 12px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}
 .md-table tr:last-child>td{border-bottom:0}
 .md-table th{font-weight:600;background:color-mix(in srgb,var(--ink) 4%,transparent)}
-.notification-setting{display:flex;flex-direction:column;align-items:flex-start;gap:8px;font-size:11px;color:#68616e;font-weight:500}.notification-setting small{font-size:10px;line-height:1.7;font-weight:400;color:#aaa0ae}.notification-state{display:inline-flex;align-items:center;gap:6px;color:#387965;font-weight:600}
-.live-script .processing{margin:4px 0 20px}
-[data-theme=dark] .notification-setting{color:var(--ink)}[data-theme=dark] .notification-setting small{color:var(--muted)}
+.script-pending{display:grid;gap:13px;padding:6px 0 24px}.script-pending i{display:block;height:9px;border-radius:5px;background:linear-gradient(90deg,#f1edf3 0%,#e6e0ea 50%,#f1edf3 100%) 0 0/200% 100%;animation:script-shimmer 1.6s ease-in-out infinite}.script-pending i:nth-child(2){width:92%}.script-pending i:nth-child(3){width:58%}@keyframes script-shimmer{from{background-position:100% 0}to{background-position:-100% 0}}
+[data-theme=dark] .script-pending i{background-image:linear-gradient(90deg,#2d2a36 0%,#3a3645 50%,#2d2a36 100%)}
+@media(prefers-reduced-motion:reduce){.script-pending i{animation:none}}
