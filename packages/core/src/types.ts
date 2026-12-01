@@ -29,12 +29,12 @@ export interface PlaybackMutation {
 }
 export const readerTextSizes = ['small', 'medium', 'large', 'xlarge'] as const;
 export type ReaderTextSize = typeof readerTextSizes[number];
-export const articleImageModes = ['preview', 'generated'] as const;
+export const articleImageModes = ['preview', 'generic'] as const;
 export type ArticleImages = typeof articleImageModes[number];
 export interface Settings {
   theme: 'light' | 'dark' | 'auto';
   readerTextSize: ReaderTextSize;
-  /** Library card images: the pages' preview images, or generated artwork only (no image downloads). */
+  /** Library card images: the pages' preview images, or the generic artwork only (no image downloads). */
   articleImages: ArticleImages;
   llmUrl: string; llmModel: string; llmKey: string; llmHeaders: Record<string,string>; prompt: string;
   ttsProvider: 'openai' | 'fish'; ttsUrl: string; ttsModel: string; ttsKey: string; voice: string;

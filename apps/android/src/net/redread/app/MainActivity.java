@@ -246,7 +246,7 @@ public final class MainActivity extends Activity {
         }
         if (count == 0) list.addView(text(query.isEmpty() ? "Your library is still empty.\nUse \"Share → redread\" to add your first article." : "No matching articles found.", 16, MUTED));
     }
-    /** Loads a card image once per server and article; failures keep the generated artwork. */
+    /** Loads a card image once per server and article; failures keep the generic artwork. */
     private void showThumbnail(Artwork art, String id) {
         if (!ProgressSync.uuid(id)) return;
         final String server = base, key = server + "\n" + id;
@@ -275,7 +275,7 @@ public final class MainActivity extends Activity {
                     }
                 }
             });
-        } catch (Exception ignored) { /* Keep the generated artwork. */ } });
+        } catch (Exception ignored) { /* Keep the generic artwork. */ } });
     }
     private String label(String state) { switch(state) { case "draft": return "Draft"; case "queued": return "Queued"; case "preparing": return "Preparing text"; case "speaking": return "Creating audio"; case "failed": return "Failed"; default: return state; } }
     void process(JSONObject article, Runnable done) {

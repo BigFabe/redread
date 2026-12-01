@@ -17,7 +17,7 @@ final class Artwork extends View {
         super(context); this.seed = id.hashCode() & 0x7fffffff; this.source = source; this.large = large;
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
-    /** Shows the article's preview image instead of the generated artwork. */
+    /** Shows the article's preview image instead of the generic artwork. */
     void image(Bitmap bitmap) { image = bitmap; invalidate(); }
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);

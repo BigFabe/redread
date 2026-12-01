@@ -71,6 +71,7 @@ function storedSettings(): Partial<Settings> {
   const row = db.prepare('SELECT data FROM settings WHERE id=1').get() as {data: string} | undefined;
   if (!row) return {};
   const {llmOpenCodeSession, ...saved} = JSON.parse(row.data) as Partial<Settings> & {llmOpenCodeSession?: boolean};
+  if ((saved.articleImages as string) === 'generated') saved.articleImages = 'generic'; // Name in v0.9.0.
   if (saved.llmHeaders === undefined && llmOpenCodeSession !== undefined) saved.llmHeaders = llmOpenCodeSession ? legacyOpenCodeHeaders : {};
   return saved;
 }
@@ -91,7 +92,7 @@ export function saveSettings(s: Settings) {
   const stored = Object.fromEntries(Object.entries(s).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(base[key as keyof Settings])));
   db.prepare('INSERT INTO settings VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(JSON.stringify(stored));
 }
-// With generated artwork selected, stored preview images stay on disk but are not offered.
+// With the generic artwork selected, stored preview images stay on disk but are not offered.
 function present(article: Article, previews = settings().articleImages === 'preview'): Article {
   return {...article, thumbnail: previews || article.thumbnail !== 'ready' ? article.thumbnail : 'none', chapters: chaptersFromRecipe(article.recipe)};
 }
@@ -111,7 +112,7 @@ export function nextUnsummarized(skip: Set<string>): Article | undefined {
 }
 /** Newest article with a web page that still needs a library card image. */
 export function nextWithoutThumbnail(skip: Set<string>): Article | undefined {
-  if (settings().articleImages !== 'preview') return; // No image downloads for generated artwork.
+  if (settings().articleImages !== 'preview') return; // No image downloads for the generic artwork.
   const rows = db.prepare("SELECT id FROM articles WHERE thumbnail='' AND (url<>'' OR imageUrl<>'') ORDER BY createdAt DESC").all() as {id:string}[];
   const row = rows.find(row => !skip.has(row.id));
   return row ? getArticle(row.id) : undefined;
