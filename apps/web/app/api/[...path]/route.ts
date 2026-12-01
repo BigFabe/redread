@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { createReadStream, existsSync, statSync, openSync, fstatSync, closeSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { addArticle, listArticles, getArticle, publicSettings, settings, saveSettings, resetSettings, queueArticle, cancelArticle, patchArticle, deleteArticle, articleDir } from '@redread/core/db';
-import { busy, readerTextSizes } from '@redread/core/types';
+import { articleImageModes, busy, readerTextSizes } from '@redread/core/types';
 import { reprocessArticle, listAudioVersions, audioAsset, serverId, getPlayback, savePlayback } from '@redread/core/db';
 import { languageVoices } from '@redread/core/language';
 import { customVoices } from '@redread/core/voices';
@@ -11,6 +11,7 @@ import { prepareText, speech } from '@redread/core/pipeline';
 import { normalizeLlmHeaders, parseLlmHeaders } from '@redread/core/llm-headers';
 import { extractArticle } from '@redread/core/extract';
 import { readAlong } from '@redread/core/read-along';
+import { thumbnailFile } from '@redread/core/thumbnail';
 import { extensionOrigin, extensionImport } from '@redread/core/extension-access';
 import { readLiveAudio, streamableMp3 } from '@redread/core/live-audio';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -24,6 +25,7 @@ const httpUrl = z.string().url().refine(s => { try { const u = new URL(s); retur
 const settingsSchema = z.object({
   theme: z.enum(['light','dark','auto']).optional(),
   readerTextSize: z.enum(readerTextSizes).optional(),
+  articleImages: z.enum(articleImageModes).optional(),
   ttsProvider: z.enum(['openai','fish']).default('openai'),
   llmUrl: httpUrl, ttsUrl: httpUrl, llmModel: z.string().trim().max(200), ttsModel: z.string().trim().max(200),
   llmKey: z.string().max(2000).optional(), ttsKey: z.string().max(2000).optional(),
@@ -140,7 +142,7 @@ async function handleRequest(req: Request, context: Context) {
       return json(publicSettings());
     }
     if (resource !== 'articles') return json({error:'Not found.'},404);
-    if (!id && req.method === 'GET') return json(listArticles().map(({original,script,recipe,...a}) => ({...a,liveAudio:liveAudio(a),excerpt:script.replace(/^#+\s*/gm,'').replace(/\s*\[break\]/g,'').replace(/\s+/g,' ').trim().slice(0,220),wordCount:original.split(/\s+/).length,hasScript:!!script})));
+    if (!id && req.method === 'GET') return json(listArticles().map(({original,script,recipe,imageUrl,...a}) => ({...a,liveAudio:liveAudio(a),excerpt:script.replace(/^#+\s*/gm,'').replace(/\s*\[break\]/g,'').replace(/\s+/g,' ').trim().slice(0,220),wordCount:original.split(/\s+/).length,hasScript:!!script})));
     if (!id && req.method === 'POST') {
       const input = z.object({url:z.union([httpUrl,z.literal('')]).optional(), title:z.string().trim().max(300).optional(),text:z.string().trim().max(200000).optional(),source:z.literal('PDF').optional(),process:z.boolean().optional(),voice:z.string().trim().max(200).optional()}).parse(await req.json());
       if (!input.text && !input.url) return json({error:'Please provide a URL or paste article text.'},400);
@@ -176,6 +178,13 @@ async function handleRequest(req: Request, context: Context) {
       try { result = savePlayback(id,audioId,input); }
       catch(error) { return json({error:error instanceof Error?error.message:'Playback could not be saved.'},503); }
       return result.conflict ? json({error:'Playback changed on another device.',current:{...result.current,serverId}},409) : json({...result.current,serverId});
+    }
+    // The .jpg alias is for podcast apps that check the artwork file extension.
+    if ((action === 'thumbnail' || action === 'thumbnail.jpg') && path.length === 3 && (req.method === 'GET' || req.method === 'HEAD')) {
+      const file = thumbnailFile(id);
+      if (article.thumbnail !== 'ready' || !existsSync(file)) return json({error:'No thumbnail is available.'},404);
+      const headers = {'Content-Type':'image/jpeg','Content-Length':String(statSync(file).size),'Cache-Control':'private, max-age=86400'};
+      return new Response(req.method === 'HEAD' ? null : Readable.toWeb(createReadStream(file)) as ReadableStream,{headers});
     }
     if (action === 'live' && path.length === 3 && (req.method === 'GET' || req.method === 'HEAD')) {
       if (!liveAudio(article)) return json({error:'No audio is available yet.'},404);

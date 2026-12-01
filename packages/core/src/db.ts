@@ -53,6 +53,12 @@ if (!(db.prepare('PRAGMA table_info(articles)').all() as {name:string}[]).some(c
   try { db.exec("ALTER TABLE articles ADD COLUMN summary TEXT NOT NULL DEFAULT ''"); }
   catch(error){if(!(db.prepare('PRAGMA table_info(articles)').all() as {name:string}[]).some(column=>column.name==='summary'))throw error;}
 }
+for (const column of ['imageUrl','thumbnail']) {
+  if (!(db.prepare('PRAGMA table_info(articles)').all() as {name:string}[]).some(row=>row.name===column)) {
+    try { db.exec(`ALTER TABLE articles ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`); }
+    catch(error){if(!(db.prepare('PRAGMA table_info(articles)').all() as {name:string}[]).some(row=>row.name===column))throw error;}
+  }
+}
 if (!(db.prepare('PRAGMA table_info(playback_progress)').all() as {name:string}[]).some(column=>column.name==='changedAt')) {
   try { db.exec('ALTER TABLE playback_progress ADD COLUMN changedAt INTEGER NOT NULL DEFAULT 0'); }
   catch(error){if(!(db.prepare('PRAGMA table_info(playback_progress)').all() as {name:string}[]).some(column=>column.name==='changedAt'))throw error;}
@@ -85,17 +91,28 @@ export function saveSettings(s: Settings) {
   const stored = Object.fromEntries(Object.entries(s).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(base[key as keyof Settings])));
   db.prepare('INSERT INTO settings VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(JSON.stringify(stored));
 }
-function withChapters(article: Article): Article {
-  return {...article, chapters: chaptersFromRecipe(article.recipe)};
+// With generated artwork selected, stored preview images stay on disk but are not offered.
+function present(article: Article, previews = settings().articleImages === 'preview'): Article {
+  return {...article, thumbnail: previews || article.thumbnail !== 'ready' ? article.thumbnail : 'none', chapters: chaptersFromRecipe(article.recipe)};
 }
-export const listArticles = () => (db.prepare('SELECT * FROM articles ORDER BY createdAt DESC').all() as unknown as Article[]).map(withChapters);
+export function listArticles() {
+  const previews = settings().articleImages === 'preview';
+  return (db.prepare('SELECT * FROM articles ORDER BY createdAt DESC').all() as unknown as Article[]).map(article => present(article, previews));
+}
 export function getArticle(id: string): Article | undefined {
   const article = db.prepare('SELECT * FROM articles WHERE id=?').get(id) as unknown as Article | undefined;
-  return article ? withChapters(article) : undefined;
+  return article ? present(article) : undefined;
 }
 /** Newest article that still needs a library summary, skipping IDs that already failed in this process. */
 export function nextUnsummarized(skip: Set<string>): Article | undefined {
   const rows = db.prepare("SELECT id FROM articles WHERE summary='' AND status NOT IN ('draft','cancelled') AND original<>'' ORDER BY createdAt DESC").all() as {id:string}[];
+  const row = rows.find(row => !skip.has(row.id));
+  return row ? getArticle(row.id) : undefined;
+}
+/** Newest article with a web page that still needs a library card image. */
+export function nextWithoutThumbnail(skip: Set<string>): Article | undefined {
+  if (settings().articleImages !== 'preview') return; // No image downloads for generated artwork.
+  const rows = db.prepare("SELECT id FROM articles WHERE thumbnail='' AND (url<>'' OR imageUrl<>'') ORDER BY createdAt DESC").all() as {id:string}[];
   const row = rows.find(row => !skip.has(row.id));
   return row ? getArticle(row.id) : undefined;
 }
@@ -110,16 +127,16 @@ export function storeText(id: string, name: 'original' | 'script', text: string)
   writeFileSync(file + '.tmp', text, {mode: 0o600});
   renameSync(file + '.tmp', file);
 }
-export function addArticle(input: Pick<Article, 'title' | 'url' | 'source' | 'original'>) {
+export function addArticle(input: Pick<Article, 'title' | 'url' | 'source' | 'original'> & {imageUrl?: string}) {
   const id = randomUUID();
   storeText(id, 'original', input.original);
-  db.prepare('INSERT INTO articles (id,title,url,source,original,createdAt) VALUES (?,?,?,?,?,?)')
-    .run(id, input.title, input.url, input.source, input.original, new Date().toISOString());
+  db.prepare('INSERT INTO articles (id,title,url,source,original,imageUrl,createdAt) VALUES (?,?,?,?,?,?,?)')
+    .run(id, input.title, input.url, input.source, input.original, input.imageUrl || '', new Date().toISOString());
   return getArticle(id)!;
 }
 export function patchArticle(id: string, patch: Partial<Omit<Article, 'id' | 'chapters' | 'liveAudio'>>, unlessCancelled = false) {
   const entries = Object.entries(patch);
-  const allowed = new Set(['title','url','source','original','script','status','progress','error','publishedAt','duration','audioBytes','recipe','language','voice','audioId','summary']);
+  const allowed = new Set(['title','url','source','original','script','status','progress','error','publishedAt','duration','audioBytes','recipe','language','voice','audioId','summary','imageUrl','thumbnail']);
   if (!entries.length || entries.some(([key]) => !allowed.has(key))) throw new Error('Invalid change.');
   const result = db.prepare(`UPDATE articles SET ${entries.map(([key]) => `${key}=?`).join(',')} WHERE id=?${unlessCancelled ? " AND status NOT IN ('cancelling','cancelled')" : ''}`).run(...entries.map(([,v]) => v!), id);
   if (unlessCancelled && !result.changes) throw new DOMException('Processing cancelled.', 'AbortError');

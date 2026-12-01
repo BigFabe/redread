@@ -6,6 +6,10 @@ export interface Article {
   duration: number; audioBytes: number; recipe: string; language: string; voice: string; audioId: string;
   /** Short LLM teaser shown on library cards; empty until generated. */
   summary: string;
+  /** Preview image declared by the page (og:image); empty when unknown. */
+  imageUrl: string;
+  /** Library card image: '' not yet checked, 'none' unavailable, 'ready' stored as thumbnail.jpg. */
+  thumbnail: '' | 'none' | 'ready';
   chapters: AudioChapter[];
   /** Set by the API while processing: the first finished audio can already be streamed. */
   liveAudio?: boolean;
@@ -25,9 +29,13 @@ export interface PlaybackMutation {
 }
 export const readerTextSizes = ['small', 'medium', 'large', 'xlarge'] as const;
 export type ReaderTextSize = typeof readerTextSizes[number];
+export const articleImageModes = ['preview', 'generated'] as const;
+export type ArticleImages = typeof articleImageModes[number];
 export interface Settings {
   theme: 'light' | 'dark' | 'auto';
   readerTextSize: ReaderTextSize;
+  /** Library card images: the pages' preview images, or generated artwork only (no image downloads). */
+  articleImages: ArticleImages;
   llmUrl: string; llmModel: string; llmKey: string; llmHeaders: Record<string,string>; prompt: string;
   ttsProvider: 'openai' | 'fish'; ttsUrl: string; ttsModel: string; ttsKey: string; voice: string;
   fishNormalize: boolean; fishTemperature: number;
@@ -39,7 +47,7 @@ export interface Settings {
 export type PublicSettings = Omit<Settings,'llmHeaders'> & { llmHeaders: Record<string,string|null>; hasLlmKey: boolean; hasTtsKey: boolean; envFields: string[]; overriddenFields: string[] };
 export const busy = (status: Status) => ['queued', 'preparing', 'speaking', 'cancelling'].includes(status);
 export const defaults: Settings = {
-  theme: 'light', readerTextSize: 'medium',
+  theme: 'light', readerTextSize: 'medium', articleImages: 'preview',
   llmUrl: 'https://api.openai.com/v1', llmModel: 'openai/gpt-5.6-luna', llmKey: '', llmHeaders: {},
   ttsProvider: 'openai', ttsUrl: 'https://api.openai.com/v1', ttsModel: '', ttsKey: '', voice: 'alloy', languageVoices: {}, customVoices: [],
   fishNormalize: false, fishTemperature: 0.4,

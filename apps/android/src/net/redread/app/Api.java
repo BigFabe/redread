@@ -13,6 +13,24 @@ final class Api {
             super(message); this.code = code; this.body = body;
         }
     }
+    /** Downloads a small binary resource such as a library card image. */
+    static byte[] bytes(String base, String path, int maxBytes) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(base + path).openConnection();
+        connection.setConnectTimeout(12000); connection.setReadTimeout(30000); connection.setInstanceFollowRedirects(false);
+        try {
+            int code = connection.getResponseCode();
+            if (code < 200 || code >= 300) throw new HttpError(code, "Server error (HTTP " + code + ").", new JSONObject());
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (InputStream in = connection.getInputStream()) {
+                byte[] buffer = new byte[8192]; int n;
+                while ((n = in.read(buffer)) != -1) {
+                    if (bytes.size() + n > maxBytes) throw new IOException("Server response is too large.");
+                    bytes.write(buffer, 0, n);
+                }
+            }
+            return bytes.toByteArray();
+        } finally { connection.disconnect(); }
+    }
     static String request(String base, String path, JSONObject body) throws Exception {
         return request(base, path, body == null ? "GET" : "POST", body, null, 12000, 60000);
     }

@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { loadEnvFile } from 'node:process';
-import { readerTextSizes, type Settings } from './types';
+import { articleImageModes, readerTextSizes, type Settings } from './types';
 import { languageVoices } from './language';
 import { customVoices } from './voices';
 import { legacyOpenCodeHeaders, parseLlmHeaders } from './llm-headers';
@@ -26,7 +26,7 @@ const numericNames = {
 } as const;
 
 const names = {
-  theme: 'UI_THEME', readerTextSize: 'READER_TEXT_SIZE',
+  theme: 'UI_THEME', readerTextSize: 'READER_TEXT_SIZE', articleImages: 'ARTICLE_IMAGES',
   llmUrl: 'LLM_BASE_URL', llmModel: 'LLM_MODEL', llmKey: 'LLM_API_KEY',
   ttsProvider: 'TTS_PROVIDER', ttsUrl: 'TTS_URL', ttsModel: 'TTS_MODEL',
   ttsKey: 'TTS_API_KEY', voice: 'TTS_VOICE',
@@ -67,5 +67,6 @@ export function environmentSettings(): Partial<Settings> {
   if (result.ttsProvider && !['openai','fish'].includes(String(result.ttsProvider))) throw new Error('TTS_PROVIDER must be openai or fish.');
   if (result.theme !== undefined && !['light','dark','auto'].includes(String(result.theme))) throw new Error('UI_THEME must be light, dark, or auto.');
   if (result.readerTextSize !== undefined && !(readerTextSizes as readonly string[]).includes(String(result.readerTextSize))) throw new Error('READER_TEXT_SIZE must be small, medium, large, or xlarge.');
+  if (result.articleImages !== undefined && !(articleImageModes as readonly string[]).includes(String(result.articleImages))) throw new Error('ARTICLE_IMAGES must be preview or generated.');
   return result as Partial<Settings>;
 }

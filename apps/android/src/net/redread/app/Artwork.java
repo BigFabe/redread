@@ -10,15 +10,26 @@ final class Artwork extends View {
     private final int seed;
     private final boolean large;
     private final String source;
+    private Bitmap image;
     private static final int[] PAPER = {0xffefe8f4, 0xffe5eee9, 0xfff6e7e5, 0xffe6ecf7, 0xfff0eddf};
     private static final int[] TINT = {0xff9480ab, 0xff729884, 0xffc78b86, 0xff7b90b8, 0xffa59763};
     Artwork(Context context, String id, String source, boolean large) {
         super(context); this.seed = id.hashCode() & 0x7fffffff; this.source = source; this.large = large;
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
+    /** Shows the article's preview image instead of the generated artwork. */
+    void image(Bitmap bitmap) { image = bitmap; invalidate(); }
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         float w = getWidth(), h = getHeight(), radius = Math.min(w,h) * .19f;
+        if (image != null) {
+            canvas.save(); Path clip = new Path(); clip.addRoundRect(0,0,w,h,radius,radius,Path.Direction.CW); canvas.clipPath(clip);
+            // Center crop.
+            float scale = Math.max(w / image.getWidth(), h / image.getHeight());
+            float iw = image.getWidth() * scale, ih = image.getHeight() * scale;
+            paint.setAlpha(255); canvas.drawBitmap(image, null, new RectF((w-iw)/2, (h-ih)/2, (w+iw)/2, (h+ih)/2), paint);
+            canvas.restore(); return;
+        }
         paint.setColor(PAPER[seed % PAPER.length]); canvas.drawRoundRect(0, 0, w, h, radius, radius, paint);
         canvas.save(); Path clip = new Path(); clip.addRoundRect(0,0,w,h,radius,radius,Path.Direction.CW); canvas.clipPath(clip);
         paint.setColor(TINT[seed % TINT.length]); paint.setAlpha(14);

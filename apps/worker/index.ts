@@ -1,4 +1,5 @@
-import { claimArticle, getArticle, failArticle, recoverJobs, settings, nextUnsummarized, patchArticle } from '@redread/core/db';
+import { claimArticle, getArticle, failArticle, recoverJobs, settings, nextUnsummarized, nextWithoutThumbnail, patchArticle } from '@redread/core/db';
+import { updateThumbnail } from '@redread/core/thumbnail';
 import { processArticle, summarizeArticle } from '@redread/core/pipeline';
 
 recoverJobs();
@@ -21,6 +22,20 @@ const summaries = (async () => {
     } catch (error) {
       summaryFailures.add(article.id);
       console.error('Summary failed:', article.id, error instanceof Error ? error.message : error);
+    }
+  }
+})();
+// Library card images from the pages' preview images, newest first, including
+// older articles. Failures are retried after the next worker restart.
+const thumbnailFailures = new Set<string>();
+const thumbnails = (async () => {
+  while (!stopping) {
+    const article = nextWithoutThumbnail(thumbnailFailures);
+    if (!article) { await new Promise(resolve => setTimeout(resolve, 2000)); continue; }
+    try { await updateThumbnail(article); }
+    catch (error) {
+      thumbnailFailures.add(article.id);
+      console.error('Thumbnail failed:', article.id, error instanceof Error ? error.message : error);
     }
   }
 })();
@@ -48,4 +63,4 @@ while (!stopping) {
   }
   await new Promise(resolve => setTimeout(resolve, 250));
 }
-await Promise.all([...active, summaries]);
+await Promise.all([...active, summaries, thumbnails]);

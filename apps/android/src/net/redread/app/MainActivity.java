@@ -15,6 +15,12 @@ import java.util.concurrent.*;
 public final class MainActivity extends Activity {
     static final int BG = Color.rgb(248,249,251), INK = Color.rgb(37,38,53), MUTED = Color.rgb(123,126,139), RED = Color.rgb(215,71,82);
     final ExecutorService io = Executors.newFixedThreadPool(3);
+    /** Library card images; separate threads so they never delay library refreshes. */
+    private final ExecutorService images = Executors.newFixedThreadPool(2);
+    private final android.util.LruCache<String, android.graphics.Bitmap> thumbnails = new android.util.LruCache<String, android.graphics.Bitmap>(8 * 1024 * 1024) {
+        @Override protected int sizeOf(String key, android.graphics.Bitmap value) { return value.getByteCount(); }
+    };
+    private final java.util.Set<String> thumbnailRequests = new java.util.HashSet<>();
     private final Handler handler = new Handler();
     private LinearLayout root, list, playerBox;
     private TextView status, playerTitle, miniSync;
@@ -60,7 +66,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume() { super.onResume(); handler.post(tick); }
     @Override protected void onPause() { handler.removeCallbacks(tick); super.onPause(); }
-    @Override protected void onDestroy() { if (chapterDialog != null) chapterDialog.dismiss(); io.shutdown(); super.onDestroy(); }
+    @Override protected void onDestroy() { if (chapterDialog != null) chapterDialog.dismiss(); io.shutdown(); images.shutdownNow(); super.onDestroy(); }
     int dp(int n) { return (int)(getResources().getDisplayMetrics().density * n + .5f); }
     LinearLayout column() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
     LinearLayout row() { LinearLayout l = new LinearLayout(this); l.setGravity(Gravity.CENTER_VERTICAL); return l; }
@@ -226,6 +232,7 @@ public final class MainActivity extends Activity {
             count++;
             LinearLayout card = row(); card.setPadding(0, dp(14), 0, dp(14));
             Artwork art = new Artwork(this, a.optString("id"), a.optString("source"), false); card.addView(art, new LinearLayout.LayoutParams(dp(58), dp(58)));
+            if ("ready".equals(a.optString("thumbnail"))) showThumbnail(art, a.optString("id"));
             LinearLayout copy = column(); copy.setPadding(dp(14), 0, dp(8), 0); card.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
             TextView meta = text(a.optString("source") + "  ·  " + (ready ? clock((int)(a.optDouble("duration") * 1000)) : label(state)), 11, MUTED);
             TextView name = text(a.optString("title"), 15, INK); bold(name); name.setMaxLines(3); name.setEllipsize(TextUtils.TruncateAt.END); copy.addView(name); copy.addView(meta);
@@ -238,6 +245,37 @@ public final class MainActivity extends Activity {
             View divider = new View(this); divider.setBackgroundColor(0xffe8e9ee); list.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
         }
         if (count == 0) list.addView(text(query.isEmpty() ? "Your library is still empty.\nUse \"Share → redread\" to add your first article." : "No matching articles found.", 16, MUTED));
+    }
+    /** Loads a card image once per server and article; failures keep the generated artwork. */
+    private void showThumbnail(Artwork art, String id) {
+        if (!ProgressSync.uuid(id)) return;
+        final String server = base, key = server + "\n" + id;
+        art.setTag(key);
+        android.graphics.Bitmap cached = thumbnails.get(key);
+        if (cached != null) { art.image(cached); return; }
+        if (!thumbnailRequests.add(key)) return;
+        final int size = dp(58) * 2;
+        images.execute(() -> { try {
+            byte[] data = Api.bytes(server, "/api/articles/" + id + "/thumbnail", 5000000);
+            android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options(); bounds.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
+            android.graphics.BitmapFactory.Options options = new android.graphics.BitmapFactory.Options(); options.inSampleSize = 1;
+            while (Math.min(bounds.outWidth, bounds.outHeight) / (options.inSampleSize * 2) >= size) options.inSampleSize *= 2;
+            final android.graphics.Bitmap bitmap = android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, options);
+            if (bitmap == null) return;
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                thumbnails.put(key, bitmap);
+                // The list may have been rebuilt meanwhile: update the current card.
+                for (int i = 0; i < list.getChildCount(); i++) {
+                    View child = list.getChildAt(i);
+                    if (child instanceof LinearLayout && ((LinearLayout) child).getChildCount() > 0) {
+                        View view = ((LinearLayout) child).getChildAt(0);
+                        if (view instanceof Artwork && key.equals(view.getTag())) ((Artwork) view).image(bitmap);
+                    }
+                }
+            });
+        } catch (Exception ignored) { /* Keep the generated artwork. */ } });
     }
     private String label(String state) { switch(state) { case "draft": return "Draft"; case "queued": return "Queued"; case "preparing": return "Preparing text"; case "speaking": return "Creating audio"; case "failed": return "Failed"; default: return state; } }
     void process(JSONObject article, Runnable done) {
